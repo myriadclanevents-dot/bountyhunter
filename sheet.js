@@ -4,6 +4,7 @@
 // commands answer instantly, and appends to memory AND sheet on every write.
 
 const b = require('./bounty');
+const gl = require('./goals');
 
 // Apps Script cold starts can take 10–20 s.
 const FETCH_TIMEOUT_MS = 45000;
@@ -17,6 +18,8 @@ const state = {
   bountyRows: [], historyRows: [], drops: [], shopRows: [], wheelRows: [], approvers: [], rawSettings: {},
   submissions: [], points: [], purchases: []
 };
+let goals = [];        // goal whiteboard (Goals tab), parsed
+let goalsLoaded = false; // false = the sheet runs an Apps Script without the Goals tab yet
 
 // Derived (re-parsed whenever config changes).
 // bounties = the History tab (one row per week: posted, or picked and waiting).
@@ -103,6 +106,8 @@ async function loadAll() {
     state.submissions = body.submissions || [];
     state.points = body.points || [];
     state.purchases = body.purchases || [];
+    goalsLoaded = Array.isArray(body.goals);
+    goals = (body.goals || []).map(gl.fromRow).filter(Boolean);
     available = true;
     degraded = false;
     console.log(`✅ Sheet loaded: ${b.usablePool(pool).length} bounties to pick from, ${bounties.length} weeks of history, ${state.drops.length} drops, ${shop.length} shop items, ` +
@@ -241,6 +246,18 @@ async function setSetting(key, value) {
 
 const writePlayers = rows => post({ action: 'players', rows });
 
+// Goal writes run one after another, so an older save (still retrying) can never overwrite a newer one.
+let goalChain = Promise.resolve();
+/** Saves a goal (memory first, then its Goals row + a Goal Log line). */
+function saveGoal(goal, log) {
+  const i = goals.findIndex(g => g.id === goal.id);
+  if (i === -1) goals.push(goal); else goals[i] = goal;
+  const payload = { action: 'goalSave', row: gl.toRow(goal), log: log ? { opId: newOpId(), time: Date.now(), goalId: goal.id, title: goal.title, player: goal.player, playerId: goal.playerId, ...log } : null };
+  const run = goalChain.then(() => post(payload, { retry: true }));
+  goalChain = run.catch(() => {});
+  return run;
+}
+
 module.exports = {
   configure, loadAll, refreshConfig, warnings,
   addSubmission, addPoints, buy, transfer, spend, markPosted, setPurchaseMessage, setPurchaseDelivered, setSetting, writePlayers,
@@ -256,5 +273,9 @@ module.exports = {
   getSubmissions: () => state.submissions,
   getPoints: () => state.points,
   getPurchases: () => state.purchases,
-  isApproverId: id => state.approvers.includes(String(id))
+  isApproverId: id => state.approvers.includes(String(id)),
+  getGoals: () => goals,
+  goalsReady: () => goalsLoaded,
+  saveGoal,
+  getRawSettings: () => state.rawSettings
 };

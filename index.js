@@ -34,7 +34,8 @@ for (const [k, v] of Object.entries({ DISCORD_TOKEN: TOKEN, CLIENT_ID, GUILD_ID,
 }
 
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.GuildMessageReactions, GatewayIntentBits.MessageContent],
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.GuildMessageReactions, GatewayIntentBits.MessageContent,
+    GatewayIntentBits.DirectMessages], // DMs: goal whiteboard updates ("+20 master")
   partials: [Partials.Message, Partials.Channel, Partials.Reaction, Partials.User]
 });
 
@@ -69,6 +70,9 @@ async function displayName(guild, user) {
   const member = await guild?.members.fetch(user.id).catch(() => null);
   return member?.displayName || user.globalName || user.username;
 }
+
+// Goal whiteboard (/goal, DM updates, pinned board): see whiteboard.js.
+const wb = require('./whiteboard')({ client, sheet, displayName, setSetting: (k, v) => sheet.setSetting(k, v) });
 
 async function isAdmin(guild, userId) {
   if (sheet.isApproverId(userId)) return true;
@@ -124,11 +128,14 @@ const commands = [
     .addStringOption(o => o.setName('reason').setDescription('Shown in the Points tab').setRequired(true)),
   new SlashCommandBuilder().setName('bhpost').setDescription('ADMIN: post a bounty now (next Monday\'s bounty still comes as normal)').setDefaultMemberPermissions(ADMIN_ONLY),
   new SlashCommandBuilder().setName('bhreload').setDescription('ADMIN: re-read the Google Sheet and refresh the bounty post').setDefaultMemberPermissions(ADMIN_ONLY),
-  new SlashCommandBuilder().setName('bhhelp').setDescription('How Bounty Hunter works and all its commands')
+  new SlashCommandBuilder().setName('bhhelp').setDescription('How Bounty Hunter works and all its commands'),
+  wb.command
 ].map(c => c.toJSON());
 
-const optShape = opts => JSON.stringify((opts || []).map(o => [o.type, o.name, o.description, Boolean(o.required),
-  (o.choices || []).map(c => [c.name, c.value]), o.min_value ?? null, o.max_value ?? null]));
+const optShape = opts => JSON.stringify(optList(opts));
+const optList = opts => (opts || []).map(o => [o.type, o.name, o.description, Boolean(o.required),
+  (o.choices || []).map(c => [c.name, c.value]), o.min_value ?? null, o.max_value ?? null,
+  o.max_length ?? null, Boolean(o.autocomplete), optList(o.options)]); // subcommands (/goal set …) have options too
 
 /**
  * Creates/updates only OUR commands (POST upserts one command by name and
@@ -1479,6 +1486,12 @@ async function animateSpin({ channelId, prizes, winner, player, playerId, fallba
 
 client.on(Events.InteractionCreate, async i => {
   try {
+    if (i.isAutocomplete()) {
+      if (i.commandName === 'goal') await wb.handleAutocomplete(i);
+      return;
+    }
+    if (i.isChatInputCommand() && i.commandName === 'goal') return await wb.handleCommand(i);
+    if (i.isButton() && i.customId.startsWith('goal:')) return await wb.handleComponent(i);
     if (i.isChatInputCommand()) {
       const handler = i.commandName.startsWith('bh') ? handlers[i.commandName] : null;
       if (handler) await handler(i);
@@ -1596,12 +1609,22 @@ client.once(Events.ClientReady, async () => {
   await ensureGuide();
   await ensureRoleReaction();
   await refreshBoards();
+  wb.refreshBoard();
+  console.log(`🎯 Goal whiteboard: ${sheet.goalsReady() ? `${sheet.getGoals().filter(g => g.status === 'active').length} active goals` : 'OFF (the sheet runs an Apps Script without the Goals tab)'}.`);
   setInterval(tick, 60 * 1000);
   tick();
   setInterval(() => ensureCommands({ quiet: true }), 5 * 60 * 1000);
-  setInterval(async () => { if (await sheet.refreshConfig()) { await ensureGuide(); await ensureRoleReaction(); await refreshBoards(); } }, 5 * 60 * 1000);
+  setInterval(async () => { if (await sheet.refreshConfig()) { await ensureGuide(); await ensureRoleReaction(); await refreshBoards(); wb.refreshBoard(); } }, 5 * 60 * 1000);
   setTimeout(cleanupChannels, 2 * 60 * 1000); // tidy old bot messages: soon after start, then every hour
   setInterval(cleanupChannels, 60 * 60 * 1000);
+});
+
+client.on(Events.MessageCreate, async message => {
+  try {
+    if (!message.guildId) await wb.handleDM(message); // only DMs: the bot never reads channel messages here
+  } catch (err) {
+    console.error(`❌ DM from ${message.author?.id} failed: ${err.message}`);
+  }
 });
 
 client.on(Events.Error, err => console.error(`❌ Discord client error: ${err.message}`));

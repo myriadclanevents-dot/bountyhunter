@@ -109,7 +109,35 @@ var TABS = {
   ]},
   drops: { name: 'Drops', cols: [['boss', 'Boss', '', ''], ['item', 'Item', '', '']] },
   approvers: { name: 'Approvers', cols: [['id', 'Discord User ID', 'id', ''], ['name', 'Name', '', '']] },
-  settings: { name: 'Settings', cols: [['key', 'Setting', '', ''], ['value', 'Value', '', ''], ['meaning', 'Meaning', '', '']] }
+  settings: { name: 'Settings', cols: [['key', 'Setting', '', ''], ['value', 'Value', '', ''], ['meaning', 'Meaning', '', '']] },
+  // Goal whiteboard: one row per goal, kept up to date by the bot.
+  goals: { name: 'Goals', cols: [
+    ['goalId', 'Goal ID', '', 'Unique id (the bot finds the row by it)'],
+    ['player', 'Player', '', 'Discord display name'],
+    ['playerId', 'Player ID', 'id', 'Discord user id'],
+    ['slot', 'Slot', '', 'main = on the whiteboard, upcoming = next in line'],
+    ['title', 'Goal', '', 'What the player is going for'],
+    ['target', 'Target', '', 'Number to reach. Empty = a yes/no goal (e.g. a pet) or a goal with sub-goals'],
+    ['progress', 'Progress', '', 'Where the player is now (goals without sub-goals)'],
+    ['parts', 'Sub-goals', '', 'Name progress/target, separated by ; e.g. "Easy 500/500; Medium 420/500"'],
+    ['status', 'Status', '', 'active / done / dropped'],
+    ['createdAt', 'Created (UTC)', 'date', ''],
+    ['updatedAt', 'Updated (UTC)', 'date', 'Last progress update'],
+    ['doneAt', 'Done (UTC)', 'date', ''],
+    ['milestones', 'Milestones Posted', '', '25,50,75 = already announced (never twice)'],
+    ['comment', 'Comment', '', 'What the player wrote when finishing']
+  ]},
+  goalLog: { name: 'Goal Log', cols: [
+    ['time', 'Time (UTC)', 'date', ''],
+    ['player', 'Player', '', 'Discord display name'],
+    ['playerId', 'Player ID', 'id', 'Discord user id'],
+    ['goalId', 'Goal ID', '', 'Row in the Goals tab'],
+    ['title', 'Goal', '', ''],
+    ['action', 'Action', '', 'set / add / update / undo / promote / done / drop'],
+    ['detail', 'Detail', '', 'e.g. "Master 120 → 140/500"'],
+    ['via', 'Via', '', 'command / dm / button'],
+    ['opId', 'Op ID', '', 'Unique id of this write (stops a retried write counting twice)']
+  ]}
 };
 
 // ===========================================================================
@@ -135,6 +163,7 @@ function doGet(e) {
       config.submissions = readTab_(TABS.submissions);
       config.points = readTab_(TABS.points);
       config.purchases = readTab_(TABS.purchases);
+      config.goals = readTab_(TABS.goals);
       return json_(config);
     }
     return json_({ ok: false, error: 'unknown type ' + type });
@@ -159,6 +188,7 @@ function doPost(e) {
       case 'purchaseDelivered': return json_(updatePurchase_(p.id, { deliveredBy: p.deliveredBy, deliveredAt: p.deliveredAt }));
       case 'setting': return json_(setSetting_(p.key, p.value));
       case 'players': return json_(writePlayers_(p.rows || []));
+      case 'goalSave': return json_(goalSave_(p));
       default: return json_({ ok: false, error: 'unknown action ' + p.action });
     }
   } catch (err) {
@@ -521,6 +551,21 @@ function bountyPosted_(p) {
   return { ok: true };
 }
 
+/** Goal whiteboard: saves a goal's row (adds it, or overwrites the row with that Goal ID) + a Goal Log line. */
+function goalSave_(p) {
+  var row = p.row || {};
+  if (!row.goalId) return { ok: false, error: 'no goal id' };
+  if (p.log && p.log.opId) {
+    var seen = readTab_(TABS.goalLog).some(function (r) { return String(r.opId) === String(p.log.opId); });
+    if (seen) return { ok: true, duplicate: true };
+  }
+  var found = findRow_(TABS.goals, 'goalId', row.goalId);
+  if (found) setFields_(found, TABS.goals, row);
+  else appendObj_(TABS.goals, row);
+  if (p.log) appendObj_(TABS.goalLog, p.log);
+  return { ok: true };
+}
+
 function updatePurchase_(id, fields) {
   var found = findRow_(TABS.purchases, 'id', id);
   if (!found) return { ok: false, error: 'no purchase ' + id };
@@ -571,7 +616,8 @@ function setupBountyHunter() {
   addRandomOrderSettings_();
   addShopExtras_();
   // Bot tabs: create if missing (with their full column set).
-  ['submissions', 'points', 'purchases', 'players'].forEach(function (k) {
+  addWhiteboardSettings_();
+  ['submissions', 'points', 'purchases', 'players', 'goals', 'goalLog'].forEach(function (k) {
     var spec = TABS[k];
     var existed = !!ss.getSheetByName(spec.name);
     var sh = sheet_(spec);
@@ -690,6 +736,18 @@ function addRandomOrderSettings_() {
     appendObj_(TABS.settings, { key: 'Pick_Options', value: '20',
       meaning: '"Pick next week\'s bounty": how many random bounties the buyer chooses from (a number from 1 to 25). Default 20' });
   }
+}
+
+/** Goal whiteboard settings (empty channel = that part is off). Never changes a row that exists. */
+function addWhiteboardSettings_() {
+  [
+    ['Whiteboard_Channel_ID', '', 'Goal whiteboard: channel (id or link) for the pinned board. Empty = no board'],
+    ['Whiteboard_Milestone_Channel_ID', '', 'Goal whiteboard: channel for 25/50/75% and finished sub-goal posts (main goals only). Empty = no posts'],
+    ['Whiteboard_Brag_Channel_ID', '', 'Goal whiteboard: channel for finished goals (Humble Brags). Empty = no posts'],
+    ['Whiteboard_Max_Upcoming', '5', 'Goal whiteboard: how many upcoming goals a player may have (0 to 10). Default 5']
+  ].forEach(function (x) {
+    if (!findRow_(TABS.settings, 'key', x[0])) appendObj_(TABS.settings, { key: x[0], value: x[1], meaning: x[2] });
+  });
 }
 
 /** Adds the optional extras to the Shop tab, all switched OFF. Never changes a row that exists. */
