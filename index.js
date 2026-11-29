@@ -128,9 +128,9 @@ const commands = [
     .addStringOption(o => o.setName('reason').setDescription('Shown in the Points tab').setRequired(true)),
   new SlashCommandBuilder().setName('bhpost').setDescription('ADMIN: post a bounty now (next Monday\'s bounty still comes as normal)').setDefaultMemberPermissions(ADMIN_ONLY),
   new SlashCommandBuilder().setName('bhreload').setDescription('ADMIN: re-read the Google Sheet and refresh the bounty post').setDefaultMemberPermissions(ADMIN_ONLY),
-  new SlashCommandBuilder().setName('bhhelp').setDescription('How Bounty Hunter works and all its commands'),
-  wb.command
+  new SlashCommandBuilder().setName('bhhelp').setDescription('How Bounty Hunter works and all its commands')
 ].map(c => c.toJSON());
+const goalCommand = wb.command.toJSON(); // only registered while Whiteboard_Enabled = TRUE
 
 const optShape = opts => JSON.stringify(optList(opts));
 const optList = opts => (opts || []).map(o => [o.type, o.name, o.description, Boolean(o.required),
@@ -149,7 +149,8 @@ async function ensureCommands({ quiet = false } = {}) {
   try {
     const existing = await rest.get(route);
     let changed = 0;
-    for (const cmd of commands) {
+    const wanted = wb.enabled() ? [...commands, goalCommand] : commands;
+    for (const cmd of wanted) {
       const have = existing.find(c => c.name === cmd.name);
       const samePerms = String(have?.default_member_permissions ?? '') === String(cmd.default_member_permissions ?? '');
       if (have && samePerms && have.description === cmd.description && optShape(have.options) === optShape(cmd.options)) { commandIds[cmd.name] = have.id; continue; }
@@ -158,14 +159,14 @@ async function ensureCommands({ quiet = false } = {}) {
       changed++;
     }
     for (const c of existing) {
-      if (c.name.startsWith('bh') && !commands.some(x => x.name === c.name)) {
+      if ((c.name.startsWith('bh') || c.name === 'goal') && !wanted.some(x => x.name === c.name)) {
         await rest.delete(Routes.applicationGuildCommand(CLIENT_ID, GUILD_ID, c.id));
         changed++;
       }
     }
     if (changed) console.log(`✅ Bounty commands: ${changed} added/updated (another bot may have reset them).`);
     if (helpBefore && helpBefore !== commandIds.bhhelp) await refreshBoards(); // re-link /bhhelp in the pinned post
-    else if (!quiet) console.log(`✅ Bounty commands already registered (${commands.length}).`);
+    else if (!quiet) console.log(`✅ Bounty commands already registered (${wanted.length}).`);
   } catch (err) {
     console.error(`❌ Could not register commands: ${err.message}`);
   }
@@ -1606,7 +1607,7 @@ client.once(Events.ClientReady, async () => {
   await ensureRoleReaction();
   await refreshBoards();
   wb.refreshBoard();
-  console.log(`🎯 Goal whiteboard: ${sheet.goalsReady() ? `${sheet.getGoals().filter(g => g.status === 'active').length} active goals` : 'OFF (the sheet runs an Apps Script without the Goals tab)'}.`);
+  console.log(`🎯 Goal whiteboard: ${!wb.enabled() ? 'OFF (Settings: Whiteboard_Enabled is not TRUE)' : sheet.goalsReady() ? `${sheet.getGoals().filter(g => g.status === 'active').length} active goals` : 'OFF (the sheet runs an Apps Script without the Goals tab)'}.`);
   setInterval(tick, 60 * 1000);
   tick();
   setInterval(() => ensureCommands({ quiet: true }), 5 * 60 * 1000);

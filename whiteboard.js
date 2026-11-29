@@ -392,5 +392,13 @@ module.exports = function whiteboard({ client, sheet, displayName, setSetting, i
     });
   }
 
-  return { command, handleCommand, handleComponent, handleDM, refreshBoard: runBoard };
+  const enabled = () => S().enabled;
+  const off = i => i.reply(ephemeral({ content: 'The goal whiteboard is switched off for now.' }));
+  return {
+    command, enabled,
+    handleCommand: i => enabled() ? handleCommand(i) : off(i),
+    handleComponent: i => enabled() ? handleComponent(i) : off(i),
+    handleDM: m => enabled() ? handleDM(m) : undefined, // off: DMs are ignored, no reply
+    refreshBoard: () => enabled() ? runBoard() : undefined
+  };
 };

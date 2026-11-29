@@ -741,6 +741,7 @@ function addRandomOrderSettings_() {
 /** Goal whiteboard settings (empty channel = that part is off). Never changes a row that exists. */
 function addWhiteboardSettings_() {
   [
+    ['Whiteboard_Enabled', 'FALSE', 'Goal whiteboard on/off. TRUE = /goal, DM updates and the board work. FALSE = all switched off'],
     ['Whiteboard_Channel_ID', '', 'Goal whiteboard: channel (id or link) for the pinned board. Empty = no board'],
     ['Whiteboard_Milestone_Channel_ID', '', 'Goal whiteboard: channel for 25/50/75% and finished sub-goal posts (main goals only). Empty = no posts'],
     ['Whiteboard_Brag_Channel_ID', '', 'Goal whiteboard: channel for finished goals (Humble Brags). Empty = no posts'],

@@ -404,6 +404,8 @@ function fromRow(r) {
 function readSettings(raw = {}) {
   const id = v => (String(v ?? '').match(/\d{5,}/g) || ['']).pop(); // a channel link: the last number is the channel
   return {
+    // OFF unless the Settings tab says Whiteboard_Enabled = TRUE (then /goal, DMs and the board work).
+    enabled: /^(true|yes|1|on|x|✓|✔)$/i.test(String(raw.Whiteboard_Enabled ?? '').trim()),
     boardChannelId: id(raw.Whiteboard_Channel_ID),
     milestoneChannelId: id(raw.Whiteboard_Milestone_Channel_ID),
     bragChannelId: id(raw.Whiteboard_Brag_Channel_ID),
