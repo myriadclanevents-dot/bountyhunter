@@ -31,6 +31,10 @@ const command = new SlashCommandBuilder().setName('goal').setDescription('Goal w
     .addAttachmentOption(o => o.setName('screenshot').setDescription('Optional screenshot')))
   .addSubcommand(s => s.setName('drop').setDescription('Give up a goal (it leaves the board)')
     .addStringOption(o => o.setName('goal').setDescription('A word from its name, e.g. "rax"').setRequired(true).setMaxLength(60)))
+  .addSubcommand(s => s.setName('remove').setDescription("ADMIN: take a player's goal off (e.g. a joke or rude goal)")
+    .addUserOption(o => o.setName('player').setDescription('Whose goal').setRequired(true))
+    .addStringOption(o => o.setName('reason').setDescription('Why (saved in the Goal Log)').setRequired(true).setMaxLength(200))
+    .addStringOption(o => o.setName('goal').setDescription('A word from its name (default: their main goal)').setMaxLength(60)))
   .addSubcommand(s => s.setName('help').setDescription('How the goal whiteboard works'));
 
 const HELP = [
@@ -45,10 +49,11 @@ const HELP = [
   '• name an upcoming goal to update that one instead, e.g. `+50 rax`',
   'I always answer with before → after and an Undo button.',
   '',
-  '`/goal view` · `/goal promote` · `/goal done` (posts your brag) · `/goal drop`'
+  '`/goal view` · `/goal promote` · `/goal done` (posts your brag) · `/goal drop`',
+  'Admins: `/goal remove` takes a goal off the board.'
 ].join('\n');
 
-module.exports = function whiteboard({ client, sheet, displayName, setSetting }) {
+module.exports = function whiteboard({ client, sheet, displayName, setSetting, isAdmin }) {
   const S = () => gl.readSettings(sheet.getRawSettings());
   const now = () => Date.now();
   const ephemeral = p => ({ ...p, flags: MessageFlags.Ephemeral, allowedMentions: NO_PINGS });
@@ -62,6 +67,27 @@ module.exports = function whiteboard({ client, sheet, displayName, setSetting })
   const save = (goal, log) => sheet.saveGoal(goal, log).then(res => {
     if (res && res.ok === false) console.error(`⚠️ Goal "${goal.title}" kept in memory, sheet write failed: ${res.error}`);
   });
+
+  // Waiting "Are you sure?" questions: id -> { kind, userId, at, ... }. Lost on restart (then: run the command again).
+  const pending = new Map();
+  const CONFIRM_MINUTES = 15;
+  function ask(kind, userId, data, question, yesLabel) {
+    for (const [k, v] of pending) if (now() - v.at > CONFIRM_MINUTES * 60000) pending.delete(k);
+    const id = Math.random().toString(36).slice(2, 10);
+    pending.set(id, { kind, userId: String(userId), at: now(), ...data });
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`goal:yes:${id}`).setLabel(yesLabel).setStyle(kind === 'drop' ? ButtonStyle.Danger : ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId(`goal:cancel:${id}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary));
+    return { content: question, components: [row] };
+  }
+
+  /** An update, or an "is that number right?" question first when it looks like a typo. */
+  async function updateOrAsk(userId, changes, via) {
+    const goal = sheet.getGoals().find(g => g.id === changes[0].goalId);
+    const odd = goal ? gl.suspicious(goal, changes) : [];
+    if (odd.length) return ask('big', userId, { changes, via }, `⚠️ **${goal.title}**: ${odd.join(', ')}. That's a lot in one go. Is it right?`, 'Yes, save it');
+    return apply(userId, changes, via);
+  }
 
   // Goal changes run one at a time (a button press and a DM can't interleave).
   let chain = Promise.resolve();
@@ -155,13 +181,14 @@ module.exports = function whiteboard({ client, sheet, displayName, setSetting })
   // -------------------------------------------------------------------------
   // No autocomplete on purpose: the event bots share this Discord app and answer every autocomplete with [].
   // Returns { goal } or { error } (the reply text).
-  function pickGoal(i, { slot = null } = {}) {
+  function pickGoal(i, { slot = null, userId = i.user.id } = {}) {
     const typed = String(i.options.getString('goal') || '').trim();
-    const goals = activeOf(i.user.id).filter(g => !slot || g.slot === slot);
+    const goals = activeOf(userId).filter(g => !slot || g.slot === slot);
     if (!typed && slot === 'upcoming') return { error: 'Name the upcoming goal (a word from it, or its number in `/goal view`).' };
     if (!typed) {
-      const main = mainOf(i.user.id);
-      return main ? { goal: main } : { error: "You don't have a main goal. Name the goal (a word from it), or set one with `/goal set`." };
+      const main = mainOf(userId);
+      if (main) return { goal: main };
+      return { error: userId === i.user.id ? "You don't have a main goal. Name the goal (a word from it), or set one with `/goal set`." : 'They have no main goal. Name the goal (a word from it).' };
     }
     const list = () => goals.length ? ' Yours: ' + goals.map(g => `**${g.title}**`).join(', ') + '.' : '';
     if (/^\d{1,2}$/.test(typed)) { // a number = position in the upcoming list (/goal view)
@@ -227,7 +254,7 @@ module.exports = function whiteboard({ client, sheet, displayName, setSetting })
       const parsed = gl.parseCommandUpdate(i.options.getString('progress'), goal);
       if (parsed.ask) return i.reply(ephemeral({ content: parsed.ask }));
       await i.deferReply({ flags: MessageFlags.Ephemeral });
-      return i.editReply({ ...(await apply(i.user.id, parsed.changes, 'command')), allowedMentions: NO_PINGS });
+      return i.editReply({ ...(await updateOrAsk(i.user.id, parsed.changes, 'command')), allowedMentions: NO_PINGS });
     });
 
     if (sub === 'promote') return queue(async () => {
@@ -240,42 +267,60 @@ module.exports = function whiteboard({ client, sheet, displayName, setSetting })
     if (sub === 'drop') return queue(async () => {
       const { goal, error } = pickGoal(i);
       if (error) return i.reply(ephemeral({ content: error }));
-      await i.deferReply({ flags: MessageFlags.Ephemeral });
-      save({ ...goal, status: 'dropped', updatedAt: now() }, { action: 'drop', detail: gl.summary(goal), via: 'command' });
-      if (goal.slot === 'main') scheduleBoard();
-      const next = gl.upcoming(mine(i.user.id))[0];
-      return i.editReply({ content: `Dropped **${goal.title}**.` + (goal.slot === 'main' && next ? ` Make **${next.title}** your main goal with \`/goal promote\`.` : ''), allowedMentions: NO_PINGS });
+      return i.reply(ephemeral(ask('drop', i.user.id, { goalId: goal.id },
+        `Drop **${goal.title}**${gl.kindOf(goal) === 'yesno' ? '' : ` (${gl.progressText(goal)})`}? It leaves the board and can't be brought back.`, 'Yes, drop it')));
     });
 
     if (sub === 'done') return queue(async () => {
       const { goal, error } = pickGoal(i);
       if (error) return i.reply(ephemeral({ content: error }));
-      await i.deferReply({ flags: MessageFlags.Ephemeral });
-      const t = now();
-      const finished = { ...goal, status: 'done', doneAt: t, updatedAt: t, comment: i.options.getString('comment') || '',
-        progress: gl.kindOf(goal) === 'counter' ? Math.max(goal.progress, goal.target) : goal.progress,
-        parts: goal.parts.map(p => ({ ...p, progress: Math.max(p.progress, p.target) })) };
-      save(finished, { action: 'done', detail: gl.bragLine(finished, t), via: 'command' });
-      if (goal.slot === 'main') scheduleBoard();
-
-      const s = S();
-      let where = '';
-      if (s.bragChannelId) {
-        const channel = await client.channels.fetch(s.bragChannelId).catch(() => null);
-        const shot = i.options.getAttachment('screenshot');
-        const lines = [`🏆 **GOAL COMPLETE** · <@${i.user.id}>`, gl.bragLine(finished, t)];
-        if (finished.comment) lines.push(`"${finished.comment}"`);
-        const sent = await channel?.send({ content: lines.join('\n'), allowedMentions: NO_PINGS,
-          files: shot ? [{ attachment: shot.url, name: shot.name }] : [] }).catch(err => { console.error(`⚠️ Brag post failed: ${err.message}`); return null; });
-        if (sent) where = ` Posted in <#${s.bragChannelId}>.`;
-      }
-      const next = goal.slot === 'main' ? gl.upcoming(mine(i.user.id))[0] : null;
-      const content = `🏆 Congrats! **${goal.title}** is done.${where}` + (next ? `\n\nMake **${next.title}** your new main goal?` : '');
-      const components = next ? [new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`goal:promote:${next.id}`).setLabel('Promote').setStyle(ButtonStyle.Primary),
-        new ButtonBuilder().setCustomId('goal:no').setLabel('Not now').setStyle(ButtonStyle.Secondary))] : [];
-      return i.editReply({ content, components, allowedMentions: NO_PINGS });
+      const shot = i.options.getAttachment('screenshot');
+      const where = S().bragChannelId ? ` and post your brag in <#${S().bragChannelId}>` : '';
+      return i.reply(ephemeral(ask('done', i.user.id, { goalId: goal.id, comment: i.options.getString('comment') || '', shot: shot ? { url: shot.url, name: shot.name } : null },
+        `Finish **${goal.title}**${where}? This can't be undone.`, "Yes, I'm done")));
     });
+
+    if (sub === 'remove') return queue(async () => {
+      if (!(await isAdmin(i.guild, i.user.id))) return i.reply(ephemeral({ content: 'Only admins can remove goals.' }));
+      const user = i.options.getUser('player');
+      const { goal, error } = pickGoal(i, { userId: user.id });
+      if (error) return i.reply(ephemeral({ content: error }));
+      const by = await displayName(i.guild, i.user);
+      const reason = i.options.getString('reason');
+      save({ ...goal, status: 'dropped', updatedAt: now() }, { action: 'remove', detail: `removed by ${by}: ${reason}`, via: 'command' });
+      if (goal.slot === 'main') scheduleBoard();
+      console.log(`🧹 ${by} removed goal "${goal.title}" of ${goal.player}: ${reason}`);
+      return i.reply(ephemeral({ content: `Removed **${goal.title}** (${goal.player}). Saved in the Goal Log with your reason. They are not told: let them know if needed.` }));
+    });
+  }
+
+  /** Marks a goal done and posts the brag. Returns the reply payload. */
+  async function finish(userId, p) {
+    const goal = activeOf(userId).find(g => g.id === p.goalId);
+    if (!goal) return { content: 'That goal is no longer active.', components: [] };
+    const t = now();
+    const finished = { ...goal, status: 'done', doneAt: t, updatedAt: t, comment: gl.safe(p.comment).slice(0, 200),
+      progress: gl.kindOf(goal) === 'counter' ? Math.max(goal.progress, goal.target) : goal.progress,
+      parts: goal.parts.map(x => ({ ...x, progress: Math.max(x.progress, x.target) })) };
+    save(finished, { action: 'done', detail: gl.bragLine(finished, t), via: 'command' });
+    if (goal.slot === 'main') scheduleBoard();
+
+    const s = S();
+    let where = '';
+    if (s.bragChannelId) {
+      const channel = await client.channels.fetch(s.bragChannelId).catch(() => null);
+      const lines = [`🏆 **GOAL COMPLETE** · <@${userId}>`, gl.bragLine(finished, t)];
+      if (finished.comment) lines.push(`"${finished.comment}"`);
+      const sent = await channel?.send({ content: lines.join('\n'), allowedMentions: NO_PINGS,
+        files: p.shot ? [{ attachment: p.shot.url, name: p.shot.name }] : [] }).catch(err => { console.error(`⚠️ Brag post failed: ${err.message}`); return null; });
+      if (sent) where = ` Posted in <#${s.bragChannelId}>.`;
+    }
+    const next = goal.slot === 'main' ? gl.upcoming(mine(userId))[0] : null;
+    const content = `🏆 Congrats! **${goal.title}** is done.${where}` + (next ? `\n\nMake **${next.title}** your new main goal?` : '');
+    const components = next ? [new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`goal:promote:${next.id}`).setLabel('Promote').setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId('goal:no').setLabel('Not now').setStyle(ButtonStyle.Secondary))] : [];
+    return { content, components };
   }
 
   async function promote(userId, goal, via) {
@@ -289,6 +334,26 @@ module.exports = function whiteboard({ client, sheet, displayName, setSetting })
   async function handleComponent(i) {
     const [, action, id] = i.customId.split(':');
     if (action === 'no') return i.update({ content: i.message.content.replace(/\n\nMake .*$/s, ''), components: [] });
+    if (action === 'yes' || action === 'cancel') return queue(async () => {
+      const p = pending.get(id);
+      if (!p) return i.update({ content: 'This question has expired (or the bot restarted). Run the command again.', components: [] });
+      if (p.userId !== i.user.id) return i.reply(ephemeral({ content: 'That button is not for you.' }));
+      pending.delete(id);
+      if (action === 'cancel') return i.update({ content: 'Cancelled. Nothing changed.', components: [] });
+      if (p.kind === 'big') return i.update({ ...(await apply(i.user.id, p.changes, p.via)), allowedMentions: NO_PINGS });
+      if (p.kind === 'done') {
+        await i.deferUpdate();
+        return i.editReply({ ...(await finish(i.user.id, p)), allowedMentions: NO_PINGS });
+      }
+      if (p.kind === 'drop') {
+        const goal = activeOf(i.user.id).find(g => g.id === p.goalId);
+        if (!goal) return i.update({ content: 'That goal is no longer active.', components: [] });
+        save({ ...goal, status: 'dropped', updatedAt: now() }, { action: 'drop', detail: gl.summary(goal), via: 'button' });
+        if (goal.slot === 'main') scheduleBoard();
+        const next = gl.upcoming(mine(i.user.id))[0];
+        return i.update({ content: `Dropped **${goal.title}**.` + (goal.slot === 'main' && next ? ` Make **${next.title}** your main goal with \`/goal promote\`.` : ''), components: [], allowedMentions: NO_PINGS });
+      }
+    });
     if (action === 'promote') return queue(async () => {
       const goal = activeOf(i.user.id).find(g => g.id === id && g.slot === 'upcoming');
       if (!goal) return i.update({ content: 'That goal is no longer upcoming.', components: [] });
@@ -323,7 +388,7 @@ module.exports = function whiteboard({ client, sheet, displayName, setSetting })
     return queue(async () => {
       const parsed = gl.parseUpdate(text, activeOf(message.author.id));
       if (parsed.ask) return send({ content: parsed.ask + '\n(Type `help` for examples.)' });
-      return send(await apply(message.author.id, parsed.changes, 'dm'));
+      return send(await updateOrAsk(message.author.id, parsed.changes, 'dm'));
     });
   }
 

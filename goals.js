@@ -15,6 +15,9 @@ const MAX_NUMBER = 1e9;
 
 const fmt = n => Math.round(Number(n) || 0).toLocaleString('en-US');
 const clean = s => String(s ?? '').replace(/\s+/g, ' ').trim();
+// Names shown in bold text and inside the board's code block: no characters that break Discord formatting.
+const safe = s => clean(String(s ?? '').replace(/[`*_~|\\<>]/g, ''));
+const safeName = s => clean(String(s ?? '').replace(/`/g, "'")) || 'someone';
 
 // ---------------------------------------------------------------------------
 // Numbers: "200", "1,140", "1.140", "1.5k", "2k", "1m"
@@ -49,26 +52,30 @@ function parseParts(text, target) {
     const m = new RegExp(String.raw`^(.*?)\s*[=:]?\s*${NUM}$`, 'i').exec(piece);
     let name = piece, t = target;
     if (m && clean(m[1])) { name = clean(m[1]); t = toNumber(m[2], m[3]); }
-    name = name.slice(0, 30);
+    name = safe(name).slice(0, 30);
+    if (!name) return { error: 'A sub-goal needs a name.' };
     if (!t || t < 1) return { error: `"${name}" needs a number to reach. Give a target, or write it like "${name} 500".` };
     if (t > MAX_NUMBER) return { error: `"${name}": that number is too big.` };
     if (parts.some(p => p.name.toLowerCase() === name.toLowerCase())) return { error: `"${name}" is in the list twice.` };
     parts.push({ name, target: t, progress: 0 });
   }
-  if (parts.length === 1) return { error: 'One sub-goal is just a goal: leave sub-goals empty, or list 2 or more.' };
+  if (parts.length === 1) {
+    if (/\s/.test(pieces[0])) return { error: `Separate sub-goals with commas, e.g. "Easy, Medium, Hard" or "Easy 500, Hard 300".` };
+    return { error: 'One sub-goal is just a goal: leave sub-goals empty, or list 2 or more.' };
+  }
   return { parts };
 }
 
 /** Checks and builds a new goal. Returns { goal } or { error }. */
 function newGoal({ id, playerId, player, slot, title, target, partsText, now }) {
-  const name = clean(title).slice(0, MAX_TITLE);
+  const name = safe(title).slice(0, MAX_TITLE);
   if (!name) return { error: 'Give your goal a name.' };
   const t = Math.max(0, Math.floor(Number(target) || 0));
   if (t > MAX_NUMBER) return { error: 'That target is too big.' };
   const { parts, error } = parseParts(partsText, t);
   if (error) return { error };
   return { goal: {
-    id, playerId: String(playerId), player: clean(player), slot, title: name,
+    id, playerId: String(playerId), player: safeName(player), slot, title: name,
     target: parts.length ? 0 : t, progress: 0, parts,
     status: 'active', createdAt: now, updatedAt: now, doneAt: null, milestones: [], comment: ''
   } };
@@ -228,6 +235,25 @@ function parseUpdate(text, goals) {
   return { changes };
 }
 
+/**
+ * Numbers that look like a typo (more than the whole target in one go, or a total over twice the target).
+ * Returns ["+5,000 Master (target 500)"]; empty = nothing odd.
+ */
+function suspicious(goal, changes) {
+  const out = [];
+  for (const c of changes) {
+    const holder = c.part >= 0 ? goal.parts[c.part] : goal;
+    const target = holder.target;
+    if (!target) continue;
+    const after = c.mode === 'add' ? holder.progress + c.amount : c.mode === 'sub' ? holder.progress - c.amount : c.amount;
+    if ((c.mode !== 'set' && c.amount > target) || after > 2 * target) {
+      const sign = c.mode === 'add' ? '+' : c.mode === 'sub' ? '-' : '=';
+      out.push(`${sign}${fmt(c.amount)}${c.part >= 0 ? ' ' + holder.name : ''} (target ${fmt(target)})`);
+    }
+  }
+  return out;
+}
+
 /** Same as parseUpdate, for the /goal update command (progress text + chosen goal). */
 function parseCommandUpdate(text, goal) {
   return parseUpdate(text, [{ ...goal, slot: 'main' }]);
@@ -364,10 +390,10 @@ function fromRow(r) {
   if (!r || !r.goalId || !r.playerId) return null;
   const status = ['active', 'done', 'dropped'].includes(String(r.status).trim().toLowerCase()) ? String(r.status).trim().toLowerCase() : 'active';
   return {
-    id: String(r.goalId), playerId: String(r.playerId), player: clean(r.player), title: clean(r.title) || '(no name)',
+    id: String(r.goalId), playerId: String(r.playerId), player: safeName(r.player), title: safe(r.title) || '(no name)',
     slot: String(r.slot).trim().toLowerCase() === 'main' ? 'main' : 'upcoming',
     target: Math.max(0, Math.floor(Number(r.target) || 0)), progress: Math.max(0, Math.floor(Number(r.progress) || 0)),
-    parts: cellToParts(r.parts), status,
+    parts: cellToParts(r.parts).map(p => ({ ...p, name: safe(p.name) || 'part' })), status,
     createdAt: Number(r.createdAt) || 0, updatedAt: Number(r.updatedAt) || Number(r.createdAt) || 0, doneAt: Number(r.doneAt) || null,
     milestones: String(r.milestones || '').split(/[,\s]+/).map(Number).filter(n => MILESTONES.includes(n)),
     comment: clean(r.comment)
@@ -388,6 +414,6 @@ function readSettings(raw = {}) {
 
 module.exports = {
   MILESTONES, MAX_PARTS, toNumber, parseParts, newGoal, kindOf, percent, isComplete, bar, progressText, summary,
-  matchPart, parseUpdate, parseCommandUpdate, applyChanges, boardLines, boardMessages, viewText, upcoming, bragLine,
+  matchPart, parseUpdate, parseCommandUpdate, suspicious, safe, applyChanges, boardLines, boardMessages, viewText, upcoming, bragLine,
   partsToCell, cellToParts, toRow, fromRow, readSettings, fmt
 };

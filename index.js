@@ -72,7 +72,7 @@ async function displayName(guild, user) {
 }
 
 // Goal whiteboard (/goal, DM updates, pinned board): see whiteboard.js.
-const wb = require('./whiteboard')({ client, sheet, displayName, setSetting: (k, v) => sheet.setSetting(k, v) });
+const wb = require('./whiteboard')({ client, sheet, displayName, setSetting: (k, v) => sheet.setSetting(k, v), isAdmin: (g, id) => isAdmin(g, id) });
 
 async function isAdmin(guild, userId) {
   if (sheet.isApproverId(userId)) return true;

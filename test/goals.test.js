@@ -157,4 +157,26 @@ test('brag line and settings', () => {
   assert.equal(s.maxUpcoming, 5);
 });
 
+test('names: formatting characters removed (board code block stays intact)', () => {
+  const x = g.newGoal({ id: 'x', playerId: '1', player: 'Bob`', slot: 'main', title: '```**500** <@1> ~~caskets~~', target: 5, now: NOW }).goal;
+  assert.equal(x.title, '500 @1 caskets');
+  assert.equal(x.player, "Bob'");
+  assert.equal(g.fromRow({ ...g.toRow(x), title: 'a`b' }).title, 'ab');
+  assert.equal(g.newGoal({ id: 'x', playerId: '1', player: 'a', slot: 'main', title: '```', target: 5, now: NOW }).error, 'Give your goal a name.');
+});
+
+test('sub-goals typed with spaces instead of commas: clear hint', () => {
+  assert.match(g.parseParts('Easy Medium Hard', 500).error, /Separate sub-goals with commas/);
+  assert.match(g.parseParts('Easy 500 Hard 300', 0).error, /Separate sub-goals with commas/);
+});
+
+test('typo-sized numbers are flagged, normal ones are not', () => {
+  const c = caskets(); // Master 120/500
+  assert.deepEqual(g.suspicious(c, [{ part: 4, mode: 'add', amount: 5000 }]), ['+5,000 Master (target 500)']);
+  assert.deepEqual(g.suspicious(c, [{ part: 4, mode: 'add', amount: 50 }]), []);
+  assert.deepEqual(g.suspicious(c, [{ part: 4, mode: 'set', amount: 600 }]), [], 'a bit over target is fine');
+  assert.deepEqual(g.suspicious(c, [{ part: 4, mode: 'set', amount: 1200 }]), ['=1,200 Master (target 500)']);
+  assert.deepEqual(g.suspicious({ ...rax(), slot: 'main' }, [{ part: -1, mode: 'add', amount: 300 }]), []);
+});
+
 console.log(`✓ goals: ${passed} tests passed`);
