@@ -1486,10 +1486,6 @@ async function animateSpin({ channelId, prizes, winner, player, playerId, fallba
 
 client.on(Events.InteractionCreate, async i => {
   try {
-    if (i.isAutocomplete()) {
-      if (i.commandName === 'goal') await wb.handleAutocomplete(i);
-      return;
-    }
     if (i.isChatInputCommand() && i.commandName === 'goal') return await wb.handleCommand(i);
     if (i.isButton() && i.customId.startsWith('goal:')) return await wb.handleComponent(i);
     if (i.isChatInputCommand()) {

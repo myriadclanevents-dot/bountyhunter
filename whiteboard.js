@@ -20,17 +20,17 @@ const command = new SlashCommandBuilder().setName('goal').setDescription('Goal w
     .addStringOption(o => o.setName('subgoals').setDescription('Optional parts, comma separated: "Easy, Medium, Hard" or "Easy 500, Hard 300"').setMaxLength(300)))
   .addSubcommand(s => s.setName('update').setDescription('Update progress: "+20 master" adds, "=200 master" sets the total')
     .addStringOption(o => o.setName('progress').setDescription('"+20", "=200", "+20 master", "200 total elite"').setRequired(true).setMaxLength(200))
-    .addStringOption(o => o.setName('goal').setDescription('Which goal (default: your main goal)').setAutocomplete(true)))
+    .addStringOption(o => o.setName('goal').setDescription('A word from its name, e.g. "rax" (default: your main goal)').setMaxLength(60)))
   .addSubcommand(s => s.setName('view').setDescription("See someone's goals")
     .addUserOption(o => o.setName('player').setDescription('Who (default: you)')))
   .addSubcommand(s => s.setName('promote').setDescription('Make an upcoming goal your main goal (progress is kept)')
-    .addStringOption(o => o.setName('goal').setDescription('Which upcoming goal').setRequired(true).setAutocomplete(true)))
+    .addStringOption(o => o.setName('goal').setDescription('A word from its name, e.g. "rax", or its number in /goal view').setRequired(true).setMaxLength(60)))
   .addSubcommand(s => s.setName('done').setDescription('Finish a goal and brag about it')
-    .addStringOption(o => o.setName('goal').setDescription('Which goal (default: your main goal)').setAutocomplete(true))
+    .addStringOption(o => o.setName('goal').setDescription('A word from its name, e.g. "rax" (default: your main goal)').setMaxLength(60))
     .addStringOption(o => o.setName('comment').setDescription('Shown with your brag').setMaxLength(200))
     .addAttachmentOption(o => o.setName('screenshot').setDescription('Optional screenshot')))
   .addSubcommand(s => s.setName('drop').setDescription('Give up a goal (it leaves the board)')
-    .addStringOption(o => o.setName('goal').setDescription('Which goal').setRequired(true).setAutocomplete(true)))
+    .addStringOption(o => o.setName('goal').setDescription('A word from its name, e.g. "rax"').setRequired(true).setMaxLength(60)))
   .addSubcommand(s => s.setName('help').setDescription('How the goal whiteboard works'));
 
 const HELP = [
@@ -153,11 +153,28 @@ module.exports = function whiteboard({ client, sheet, displayName, setSetting })
   // -------------------------------------------------------------------------
   // Slash command
   // -------------------------------------------------------------------------
-  function pickGoal(i, { required = false, slot = null } = {}) {
-    const id = i.options.getString('goal');
+  // No autocomplete on purpose: the event bots share this Discord app and answer every autocomplete with [].
+  // Returns { goal } or { error } (the reply text).
+  function pickGoal(i, { slot = null } = {}) {
+    const typed = String(i.options.getString('goal') || '').trim();
     const goals = activeOf(i.user.id).filter(g => !slot || g.slot === slot);
-    if (id) return goals.find(g => g.id === id) || goals.find(g => g.title.toLowerCase() === id.toLowerCase()) || null;
-    return required ? null : mainOf(i.user.id) || null;
+    if (!typed && slot === 'upcoming') return { error: 'Name the upcoming goal (a word from it, or its number in `/goal view`).' };
+    if (!typed) {
+      const main = mainOf(i.user.id);
+      return main ? { goal: main } : { error: "You don't have a main goal. Name the goal (a word from it), or set one with `/goal set`." };
+    }
+    const list = () => goals.length ? ' Yours: ' + goals.map(g => `**${g.title}**`).join(', ') + '.' : '';
+    if (/^\d{1,2}$/.test(typed)) { // a number = position in the upcoming list (/goal view)
+      const up = gl.upcoming(goals);
+      const g = up[Number(typed) - 1];
+      return g ? { goal: g } : { error: `You have no upcoming goal number ${typed}.${list()}` };
+    }
+    const low = typed.toLowerCase();
+    const exact = goals.filter(g => g.title.toLowerCase() === low);
+    const hits = exact.length ? exact : goals.filter(g => g.title.toLowerCase().includes(low));
+    if (hits.length === 1) return { goal: hits[0] };
+    if (!hits.length) return { error: `None of your ${slot === 'upcoming' ? 'upcoming ' : ''}goals has "${typed}" in its name.${list()}` };
+    return { error: `"${typed}" fits more than one goal: ${hits.map(g => `**${g.title}**`).join(', ')}. Type more of the name.` };
   }
 
   async function create(i, slot) {
@@ -205,8 +222,8 @@ module.exports = function whiteboard({ client, sheet, displayName, setSetting })
     }
 
     if (sub === 'update') return queue(async () => {
-      const goal = pickGoal(i);
-      if (!goal) return i.reply(ephemeral({ content: i.options.getString('goal') ? "I can't find that goal. Pick one from the list." : "You don't have a main goal. Set one with `/goal set`, or pick a goal." }));
+      const { goal, error } = pickGoal(i);
+      if (error) return i.reply(ephemeral({ content: error }));
       const parsed = gl.parseCommandUpdate(i.options.getString('progress'), goal);
       if (parsed.ask) return i.reply(ephemeral({ content: parsed.ask }));
       await i.deferReply({ flags: MessageFlags.Ephemeral });
@@ -214,15 +231,15 @@ module.exports = function whiteboard({ client, sheet, displayName, setSetting })
     });
 
     if (sub === 'promote') return queue(async () => {
-      const goal = pickGoal(i, { required: true, slot: 'upcoming' });
-      if (!goal) return i.reply(ephemeral({ content: "I can't find that upcoming goal. Pick one from the list." }));
+      const { goal, error } = pickGoal(i, { slot: 'upcoming' });
+      if (error) return i.reply(ephemeral({ content: error }));
       await i.deferReply({ flags: MessageFlags.Ephemeral });
       return i.editReply({ content: await promote(i.user.id, goal, 'command'), allowedMentions: NO_PINGS });
     });
 
     if (sub === 'drop') return queue(async () => {
-      const goal = pickGoal(i, { required: true });
-      if (!goal) return i.reply(ephemeral({ content: "I can't find that goal. Pick one from the list." }));
+      const { goal, error } = pickGoal(i);
+      if (error) return i.reply(ephemeral({ content: error }));
       await i.deferReply({ flags: MessageFlags.Ephemeral });
       save({ ...goal, status: 'dropped', updatedAt: now() }, { action: 'drop', detail: gl.summary(goal), via: 'command' });
       if (goal.slot === 'main') scheduleBoard();
@@ -231,8 +248,8 @@ module.exports = function whiteboard({ client, sheet, displayName, setSetting })
     });
 
     if (sub === 'done') return queue(async () => {
-      const goal = pickGoal(i);
-      if (!goal) return i.reply(ephemeral({ content: i.options.getString('goal') ? "I can't find that goal. Pick one from the list." : "You don't have a main goal. Pick which goal you finished." }));
+      const { goal, error } = pickGoal(i);
+      if (error) return i.reply(ephemeral({ content: error }));
       await i.deferReply({ flags: MessageFlags.Ephemeral });
       const t = now();
       const finished = { ...goal, status: 'done', doneAt: t, updatedAt: t, comment: i.options.getString('comment') || '',
@@ -267,15 +284,6 @@ module.exports = function whiteboard({ client, sheet, displayName, setSetting })
     save({ ...goal, slot: 'main', updatedAt: now() }, { action: 'promote', detail: gl.summary(goal), via });
     scheduleBoard();
     return `⬆️ **${goal.title}** is your main goal now (on the whiteboard).` + (main && main.id !== goal.id ? ` **${main.title}** moved to upcoming.` : '');
-  }
-
-  async function handleAutocomplete(i) {
-    const sub = i.options.getSubcommand();
-    const typed = String(i.options.getFocused() || '').toLowerCase();
-    const goals = activeOf(i.user.id).filter(g => sub !== 'promote' || g.slot === 'upcoming')
-      .filter(g => !typed || g.title.toLowerCase().includes(typed))
-      .sort((a, b) => (a.slot === 'main' ? -1 : 0) - (b.slot === 'main' ? -1 : 0));
-    await i.respond(goals.slice(0, 25).map(g => ({ name: `${g.slot === 'main' ? '★ ' : ''}${gl.kindOf(g) === 'yesno' ? g.title : gl.summary(g)}`.slice(0, 100), value: g.id })));
   }
 
   async function handleComponent(i) {
@@ -319,5 +327,5 @@ module.exports = function whiteboard({ client, sheet, displayName, setSetting })
     });
   }
 
-  return { command, handleCommand, handleAutocomplete, handleComponent, handleDM, refreshBoard: runBoard };
+  return { command, handleCommand, handleComponent, handleDM, refreshBoard: runBoard };
 };
