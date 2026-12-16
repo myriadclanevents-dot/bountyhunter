@@ -131,6 +131,9 @@ const commands = [
   new SlashCommandBuilder().setName('bhhelp').setDescription('How Bounty Hunter works and all its commands')
 ].map(c => c.toJSON());
 const goalCommand = wb.command.toJSON(); // only registered while Whiteboard_Enabled = TRUE
+// Separate feature: weekly citadel cappers log + raffle (caps.js). Shares only the bot login and the Settings tab.
+const capsCommand = require('./caps').command;
+let capsFeature = null; // set on start
 
 const optShape = opts => JSON.stringify(optList(opts));
 const optList = opts => (opts || []).map(o => [o.type, o.name, o.description, Boolean(o.required),
@@ -149,7 +152,7 @@ async function ensureCommands({ quiet = false } = {}) {
   try {
     const existing = await rest.get(route);
     let changed = 0;
-    const wanted = wb.enabled() ? [...commands, goalCommand] : commands;
+    const wanted = [...commands, ...(wb.enabled() ? [goalCommand] : []), capsCommand];
     for (const cmd of wanted) {
       const have = existing.find(c => c.name === cmd.name);
       const samePerms = String(have?.default_member_permissions ?? '') === String(cmd.default_member_permissions ?? '');
@@ -159,7 +162,7 @@ async function ensureCommands({ quiet = false } = {}) {
       changed++;
     }
     for (const c of existing) {
-      if ((c.name.startsWith('bh') || c.name === 'goal') && !wanted.some(x => x.name === c.name)) {
+      if ((c.name.startsWith('bh') || c.name === 'goal' || c.name === 'caps') && !wanted.some(x => x.name === c.name)) {
         await rest.delete(Routes.applicationGuildCommand(CLIENT_ID, GUILD_ID, c.id));
         changed++;
       }
@@ -1487,6 +1490,7 @@ async function animateSpin({ channelId, prizes, winner, player, playerId, fallba
 
 client.on(Events.InteractionCreate, async i => {
   try {
+    if (capsFeature && await capsFeature.handle(i)) return;
     if (i.isChatInputCommand() && i.commandName === 'goal') return await wb.handleCommand(i);
     if (i.isButton() && i.customId.startsWith('goal:')) return await wb.handleComponent(i);
     if (i.isChatInputCommand()) {
@@ -1609,6 +1613,7 @@ client.once(Events.ClientReady, async () => {
   wb.refreshBoard();
   console.log(`🎯 Goal whiteboard: ${!wb.enabled() ? 'OFF (Settings: Whiteboard_Enabled is not TRUE)' : sheet.goalsReady() ? `${sheet.getGoals().filter(g => g.status === 'active').length} active goals` : 'OFF (the sheet runs an Apps Script without the Goals tab)'}.`);
   setInterval(tick, 60 * 1000);
+  capsFeature = require('./caps').start({ client, sheet });
   tick();
   setInterval(() => ensureCommands({ quiet: true }), 5 * 60 * 1000);
   setInterval(async () => { if (await sheet.refreshConfig()) { await ensureGuide(); await ensureRoleReaction(); await refreshBoards(); wb.refreshBoard(); } }, 5 * 60 * 1000);

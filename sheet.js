@@ -245,6 +245,8 @@ async function setSetting(key, value) {
 }
 
 const writePlayers = rows => post({ action: 'players', rows });
+// Citadel cappers log (caps.js): one Cappers-tab row per week. No retries here (caps.js retries on its next run).
+const saveCapWeek = row => post({ action: 'capWeek', row });
 
 // Goal writes run one after another, so an older save (still retrying) can never overwrite a newer one.
 let goalChain = Promise.resolve();
@@ -260,7 +262,7 @@ function saveGoal(goal, log) {
 
 module.exports = {
   configure, loadAll, refreshConfig, warnings,
-  addSubmission, addPoints, buy, transfer, spend, markPosted, setPurchaseMessage, setPurchaseDelivered, setSetting, writePlayers,
+  addSubmission, addPoints, buy, transfer, spend, markPosted, setPurchaseMessage, setPurchaseDelivered, setSetting, writePlayers, saveCapWeek,
   isAvailable: () => available,
   isDegraded: () => degraded,
   getBounties: () => bounties,

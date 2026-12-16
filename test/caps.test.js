@@ -1,0 +1,137 @@
+const assert = require('node:assert/strict');
+const c = require('../caps');
+
+let passed = 0;
+const test = async (name, fn) => {
+  try { await fn(); passed++; } catch (err) { console.error(`✗ ${name}`); throw err; }
+};
+const DAY = 24 * 3600 * 1000;
+const T = Date.UTC(2026, 11, 12, 22);
+
+const row = (name, yes) => `<div role="row" class="v3-clan-row"><div role="cell"><h3><a href="/players/1/profile" class="x">${name}</a></h3></div>
+  <div role="cell"><span class="a"><span class="dot"></span> ${yes ? 'Yes' : 'No'}</span></div></div>`;
+const page = (rows, p = 1, of = 1) => `<div role="row"><span role="columnheader">Member</span></div>${rows.join('')}
+  <div>Page <span>${p}</span> of <span>${of}</span></div>`;
+
+(async () => {
+  await test('parse: names, Yes/No, html entities, page count', () => {
+    const r = c.parseRoster(page([row('Chubz5', true), row('S B A', true), row('Tom &amp; Jerry', false)], 1, 9));
+    assert.deepEqual(r.rows, [{ name: 'Chubz5', capped: true }, { name: 'S B A', capped: true }, { name: 'Tom & Jerry', capped: false }]);
+    assert.equal(r.pages, 9);
+    assert.deepEqual(c.parseRoster('<html>nothing</html>').rows, []);
+  });
+
+  await test('fetch: stops at the first page with a "No", and throws on an empty first page', async () => {
+    const pages = { 1: page([row('A', true), row('B', true)], 1, 3), 2: page([row('C', true), row('D', false)], 2, 3), 3: page([row('E', false)], 3, 3) };
+    const asked = [];
+    const names = await c.fetchCappers('3313', async (_, p) => { asked.push(p); return c.parseRoster(pages[p]); });
+    assert.deepEqual(names, ['A', 'B', 'C']);
+    assert.deepEqual(asked, [1, 2]);
+    await assert.rejects(c.fetchCappers('3313', async () => ({ rows: [], pages: 1 })));
+  });
+
+  await test('first read starts a partial week', () => {
+    const r = c.step(null, ['A', 'B'], T);
+    assert.equal(r.state.partial, true);
+    assert.deepEqual(r.state.names, ['A', 'B']);
+    assert.equal(r.finished, null);
+  });
+
+  await test('new cappers are added; nobody is ever removed (leaving the clan is not a reset)', () => {
+    let s = c.step(null, ['A', 'B', 'C', 'D'], T).state;
+    let r = c.step(s, ['a', 'B', 'C', 'D', 'E'], T + 3600e3); // same name in other case = same person
+    assert.deepEqual(r.state.names, ['A', 'B', 'C', 'D', 'E']);
+    assert.equal(r.changed, true);
+    r = c.step(r.state, ['B', 'C', 'D', 'E'], T + 7200e3); // A left the clan
+    assert.deepEqual(r.state.names, ['A', 'B', 'C', 'D', 'E']);
+    assert.equal(r.changed, false);
+    assert.equal(r.finished, null);
+  });
+
+  await test('reset needs two reads in a row; names seen in between go to the new week', () => {
+    const s0 = { start: T, names: ['A', 'B', 'C', 'D'], messageId: 'm1', partial: false, pending: null };
+    const r1 = c.step(s0, ['X'], T + 6 * DAY);
+    assert.equal(r1.finished, null);
+    assert.deepEqual(r1.state.pending, ['X']);
+    const r2 = c.step(r1.state, ['Y'], T + 6 * DAY + 1800e3);
+    assert.deepEqual(r2.finished.names, ['A', 'B', 'C', 'D']);
+    assert.equal(r2.finished.messageId, 'm1');
+    assert.deepEqual(r2.state.names, ['X', 'Y']);
+    assert.equal(r2.state.messageId, '');
+    assert.equal(r2.state.partial, false);
+  });
+
+  await test('a one-off glitch (everyone "No" once) does not end the week', () => {
+    const s0 = { start: T, names: ['A', 'B', 'C'], messageId: 'm1', partial: false, pending: null };
+    const r1 = c.step(s0, [], T + DAY);
+    assert.deepEqual(r1.state.pending, []);
+    const r2 = c.step(r1.state, ['A', 'B', 'C', 'D'], T + DAY + 1800e3);
+    assert.equal(r2.finished, null);
+    assert.deepEqual(r2.state.names, ['A', 'B', 'C', 'D']);
+    assert.equal(r2.state.pending, null);
+  });
+
+  await test('tiny weeks (1-2 cappers) only reset after 5 days', () => {
+    assert.equal(c.looksReset(['A'], [], T, T + DAY), false);
+    assert.equal(c.looksReset(['A'], [], T, T + 5 * DAY), true);
+    assert.equal(c.looksReset([], [], T, T + 9 * DAY), false);
+  });
+
+  await test('state survives a restart (Settings JSON)', () => {
+    const s = { start: T, names: ['A'], messageId: '123', partial: true, pending: null };
+    assert.deepEqual(c.readState(JSON.stringify(s)), s);
+    assert.equal(c.readState(''), null);
+    assert.equal(c.readState('not json'), null);
+  });
+
+  await test('embed: sorted numbered list, final vs live, partial note, long lists cut', () => {
+    const live = c.weekEmbed({ start: T, names: ['b', 'A'], partial: true }, { now: T, clanId: '3313' });
+    assert.ok(live.title.startsWith(c.CAP_TITLE));
+    assert.match(live.description, /2 capped so far/);
+    assert.match(live.description, /1\. A\n2\. b/);
+    assert.match(live.description, /middle of this week/);
+    const fin = c.weekEmbed({ start: T, end: T + 7 * DAY, names: ['A'], partial: false }, { now: T, clanId: '3313' });
+    assert.match(fin.title, /final/);
+    const many = Array.from({ length: 450 }, (_, i) => `Player number ${i}`);
+    assert.ok(c.weekEmbed({ start: T, names: many }, { now: T, clanId: '1' }).description.length < 4096);
+  });
+
+  await test('settings: off without a channel, clan 3313 by default', () => {
+    assert.deepEqual(c.readCapSettings({}), { channelId: '', clanId: '3313' });
+    assert.deepEqual(c.readCapSettings({ Cap_Log_Channel_ID: '<#123456789012>', Cap_RSClanTrack_Clan_ID: '42' }), { channelId: '123456789012', clanId: '42' });
+  });
+
+  await test('draw: random pick, earlier winners left out, null when nobody is left', () => {
+    const first = () => 0;
+    assert.deepEqual(c.drawWinner(['c', 'B', 'a'], [], first), { winner: 'a', pool: 3 });
+    assert.deepEqual(c.drawWinner(['c', 'B', 'a'], ['A'], first), { winner: 'B', pool: 2 });
+    assert.equal(c.drawWinner(['a'], ['a']), null);
+    assert.equal(c.drawWinner([], []), null);
+    const seen = new Set();
+    for (let k = 0; k < 200; k++) seen.add(c.drawWinner(['x', 'y', 'z']).winner);
+    assert.equal(seen.size, 3);
+  });
+
+  await test('last finished week survives a restart', () => {
+    const w = { start: T, end: T + 7 * DAY, names: ['A', 'B'], messageId: '9', winners: ['A'], partial: false };
+    assert.deepEqual(c.readLastWeek(JSON.stringify(w)), w);
+    assert.equal(c.readLastWeek(''), null);
+  });
+
+  await test('sheet row: one per week, same id live → final, names sorted', () => {
+    const live = c.weekRow({ start: T, names: ['b', 'A'], partial: true }, 'live');
+    assert.deepEqual(live, { weekId: `cap-${T}`, status: 'live', start: T, end: '', count: 2, names: 'A, b', winners: '', partial: 'TRUE' });
+    const fin = c.weekRow({ start: T, end: T + 7 * DAY, names: ['b', 'A'], winners: ['b'], partial: false }, 'final');
+    assert.equal(fin.weekId, live.weekId);
+    assert.equal(fin.winners, 'b');
+    assert.equal(fin.end, T + 7 * DAY);
+  });
+
+  await test('/caps command is admin-only with list + draw', () => {
+    assert.equal(c.command.name, 'caps');
+    assert.ok(c.command.default_member_permissions);
+    assert.deepEqual(c.command.options.map(o => o.name), ['list', 'draw']);
+  });
+
+  console.log(`✅ caps: ${passed} tests passed`);
+})().catch(() => process.exit(1));

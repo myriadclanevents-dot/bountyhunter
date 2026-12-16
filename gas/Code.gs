@@ -137,6 +137,17 @@ var TABS = {
     ['detail', 'Detail', '', 'e.g. "Master 120 → 140/500"'],
     ['via', 'Via', '', 'command / dm / button'],
     ['opId', 'Op ID', '', 'Unique id of this write (stops a retried write counting twice)']
+  ]},
+  // Citadel cappers log (separate feature, caps.js): one row per citadel week, kept up to date by the bot.
+  cappers: { name: 'Cappers', cols: [
+    ['weekId', 'Week ID', '', 'Unique id of the week (the bot finds the row by it)'],
+    ['status', 'Status', '', 'live = this week, still updating / final = the week is over (a fixed record)'],
+    ['start', 'Week Start (UTC)', 'date', 'When the bot saw the week start (first read after the citadel reset)'],
+    ['end', 'Week End (UTC)', 'date', 'When the bot saw the reset (empty while live)'],
+    ['count', 'Cappers', '', 'How many members capped'],
+    ['names', 'Names', '', 'Everyone who capped, alphabetical, separated by commas'],
+    ['winners', 'Raffle Winners', '', 'Drawn with the 🎲 button or /caps draw, in order'],
+    ['partial', 'Partial', '', 'TRUE = the bot started tracking mid-week (caps before that are missing)']
   ]}
 };
 
@@ -189,6 +200,7 @@ function doPost(e) {
       case 'setting': return json_(setSetting_(p.key, p.value));
       case 'players': return json_(writePlayers_(p.rows || []));
       case 'goalSave': return json_(goalSave_(p));
+      case 'capWeek': return json_(capWeek_(p.row || {}));
       default: return json_({ ok: false, error: 'unknown action ' + p.action });
     }
   } catch (err) {
@@ -566,6 +578,16 @@ function goalSave_(p) {
   return { ok: true };
 }
 
+/** Citadel cappers: adds or updates the row of one week (found by Week ID). */
+function capWeek_(row) {
+  if (!row.weekId) return { ok: false, error: 'no week id' };
+  row.weekId = String(row.weekId);
+  var found = findRow_(TABS.cappers, 'weekId', row.weekId);
+  if (found) setFields_(found, TABS.cappers, row);
+  else appendObj_(TABS.cappers, row);
+  return { ok: true };
+}
+
 function updatePurchase_(id, fields) {
   var found = findRow_(TABS.purchases, 'id', id);
   if (!found) return { ok: false, error: 'no purchase ' + id };
@@ -617,7 +639,7 @@ function setupBountyHunter() {
   addShopExtras_();
   // Bot tabs: create if missing (with their full column set).
   addWhiteboardSettings_();
-  ['submissions', 'points', 'purchases', 'players', 'goals', 'goalLog'].forEach(function (k) {
+  ['submissions', 'points', 'purchases', 'players', 'goals', 'goalLog', 'cappers'].forEach(function (k) {
     var spec = TABS[k];
     var existed = !!ss.getSheetByName(spec.name);
     var sh = sheet_(spec);

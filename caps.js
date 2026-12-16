@@ -1,0 +1,355 @@
+// Weekly citadel cappers log (reads RSClanTrack, posts in an admin channel).
+//
+// RSClanTrack's clan roster has a "Capped" column (this citadel week). The bot reads
+// it every 30 minutes (only the "Yes" rows: the list is sorted Yes-first) and keeps
+// ONE live message per week in Cap_Log_Channel_ID listing everyone seen as capped.
+//
+// The bot does not need to know when the citadel week resets: when most of the
+// week's cappers turn back to "No" on two reads in a row, the week is over. The
+// message becomes "Final" and a new one starts. (Someone leaving the clan only
+// removes one name, so it does not look like a reset.)
+//
+// State is kept in the Settings tab (Cap_Week_State, written by the bot), so a restart
+// carries on with the same week.
+
+const SITE = 'https://rsclantrack.com';
+const MAX_PAGES = 12;
+const FETCH_TIMEOUT_MS = 30000;
+
+const decode = s => String(s)
+  .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+  .replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&nbsp;|&#160;/g, ' ')
+  .replace(/\s+/g, ' ').trim();
+
+/** One roster page → { rows: [{ name, capped }], page, pages }. rows = [] if the page is not a roster. */
+function parseRoster(html) {
+  const text = String(html || '');
+  const rows = [];
+  for (const chunk of text.split(/<div role="row"/).slice(1)) {
+    const name = (chunk.match(/<a href="\/players\/\d+\/profile"[^>]*>([^<]+)<\/a>/) || [])[1];
+    if (!name) continue; // header row
+    const capped = /\bYes\s*<\/span>/.test(chunk) ? true : /\bNo\s*<\/span>/.test(chunk) ? false : null;
+    if (capped === null) continue;
+    rows.push({ name: decode(name), capped });
+  }
+  const pg = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').match(/Page (\d+) of (\d+)/);
+  return { rows, page: pg ? Number(pg[1]) : 1, pages: pg ? Number(pg[2]) : 1 };
+}
+
+async function fetchPage(clanId, page) {
+  const url = `${SITE}/clans/${encodeURIComponent(clanId)}/?tab=members&ledger=roster&search=&ordering=-capped_this_week&page=${page}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, { headers: { 'HX-Request': 'true', 'User-Agent': 'MyriadClanBot/1.0' }, signal: controller.signal });
+    if (!res.ok) throw new Error(`RSClanTrack HTTP ${res.status}`);
+    return parseRoster(await res.text());
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Everyone the site shows as capped this week. Throws if the site can't be read. */
+async function fetchCappers(clanId, getPage = fetchPage) {
+  const names = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const { rows, pages } = await getPage(clanId, page);
+    if (!rows.length) {
+      if (page === 1) throw new Error('RSClanTrack returned no roster rows (page layout changed?)');
+      break;
+    }
+    for (const r of rows) if (r.capped) names.push(r.name);
+    if (rows.some(r => !r.capped) || page >= pages) break; // sorted Yes-first: a "No" means we're done
+  }
+  return [...new Set(names)];
+}
+
+const key = n => String(n).toLowerCase().replace(/[\s_-]+/g, ' ').trim();
+
+/** Bot state from the Cap_Week_State setting (or a fresh one). */
+function readState(raw) {
+  try {
+    const s = JSON.parse(String(raw || ''));
+    if (s && Array.isArray(s.names) && Number.isFinite(s.start)) {
+      return { start: s.start, names: s.names.map(String), messageId: String(s.messageId || ''), partial: Boolean(s.partial), pending: Array.isArray(s.pending) ? s.pending.map(String) : null };
+    }
+  } catch (_) { /* fresh */ }
+  return null;
+}
+
+/** Does `current` (names capped now) look like the week was reset, compared with `names`? */
+function looksReset(names, current, start, now) {
+  if (!names.length) return false;
+  const now_ = new Set(current.map(key));
+  const missing = names.filter(n => !now_.has(key(n))).length;
+  if (names.length <= 2) return missing === names.length && now - start >= 5 * 24 * 3600 * 1000;
+  return missing >= Math.max(2, Math.ceil(names.length / 2));
+}
+
+/**
+ * One read of the site. Returns { state, changed, finished } where `finished` is the week
+ * that just ended ({ start, end, names, partial, messageId }) or null.
+ * A reset needs two reads in a row; names seen on the first one go to the new week.
+ */
+function step(state, current, now) {
+  if (!state) return { state: { start: now, names: [...current], messageId: '', partial: true, pending: null }, changed: true, finished: null };
+  const s = { ...state, names: [...state.names] };
+  if (looksReset(s.names, current, s.start, now)) {
+    if (!s.pending) return { state: { ...s, pending: [...current] }, changed: true, finished: null };
+    const seen = new Set();
+    const fresh = [...s.pending, ...current].filter(n => !seen.has(key(n)) && seen.add(key(n)));
+    const finished = { start: s.start, end: now, names: s.names, partial: s.partial, messageId: s.messageId };
+    return { state: { start: now, names: fresh, messageId: '', partial: false, pending: null }, changed: true, finished };
+  }
+  // Not a reset (or a one-off glitch): anyone seen capped belongs to this week.
+  const have = new Set(s.names.map(key));
+  const add = [...(s.pending || []), ...current].filter(n => !have.has(key(n)) && have.add(key(n)));
+  const changed = add.length > 0 || s.pending !== null;
+  return { state: { ...s, names: [...s.names, ...add], pending: null }, changed, finished: null };
+}
+
+const sorted = names => [...names].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
+
+/** The embed for a week (live or final). Title starts with CAP_TITLE so channel cleanup keeps it. */
+const CAP_TITLE = '🏰 Citadel cappers';
+function weekEmbed({ start, end = null, names, partial }, { now, clanId }) {
+  const list = sorted(names);
+  let body = list.length ? list.map((n, i) => `${i + 1}. ${n}`).join('\n') : '*Nobody yet.*';
+  if (body.length > 3600) {
+    let cut = '';
+    for (const line of body.split('\n')) { if ((cut + line).length > 3500) break; cut += `${line}\n`; }
+    body = `${cut}… and more (full list in the text file)`;
+  }
+  const since = `<t:${Math.floor(start / 1000)}:f>`;
+  const header = end
+    ? `**Final: ${list.length} capped.** Week from ${since} to <t:${Math.floor(end / 1000)}:f>.`
+    : `**${list.length} capped so far.** Week started ${since}. Updated <t:${Math.floor(now / 1000)}:R>.`;
+  const note = partial ? '\n*The bot started tracking in the middle of this week: anyone who capped before then may be missing.*' : '';
+  return {
+    title: `${CAP_TITLE}${end ? ' (final)' : ' (this week)'}`,
+    description: `${header}${note}\n\n${body}`,
+    color: end ? 0x2ecc71 : 0x3498db,
+    footer: { text: `Source: RSClanTrack (updates about once an hour) · clan ${clanId}` }
+  };
+}
+
+/** This feature's own settings (Settings tab). No channel = off. */
+function readCapSettings(raw = {}) {
+  const str = v => String(v ?? '').trim();
+  return {
+    channelId: (str(raw.Cap_Log_Channel_ID).match(/\d{5,}/) || [''])[0],
+    clanId: (str(raw.Cap_RSClanTrack_Clan_ID).match(/\d+/) || ['3313'])[0]
+  };
+}
+
+/** Saved finished week (Settings Cap_Last_Week): { start, end, names, messageId, winners } or null. */
+function readLastWeek(raw) {
+  try {
+    const w = JSON.parse(String(raw || ''));
+    if (w && Array.isArray(w.names) && Number.isFinite(w.start)) {
+      return { start: w.start, end: Number(w.end) || null, names: w.names.map(String), messageId: String(w.messageId || ''), winners: Array.isArray(w.winners) ? w.winners.map(String) : [], partial: Boolean(w.partial) };
+    }
+  } catch (_) { /* none */ }
+  return null;
+}
+
+/** Fair random pick among `names`, skipping earlier `winners`. null when nobody is left. */
+function drawWinner(names, winners = [], random = n => require('crypto').randomInt(0, n)) {
+  const done = new Set(winners.map(key));
+  const left = sorted(names).filter(n => !done.has(key(n)));
+  if (!left.length) return null;
+  return { winner: left[random(left.length)], pool: left.length };
+}
+
+/** A week as a row of the Cappers tab (sheet). */
+function weekRow(week, status) {
+  return {
+    weekId: `cap-${week.start}`, status, start: week.start, end: week.end || '',
+    count: week.names.length, names: sorted(week.names).join(', '),
+    winners: (week.winners || []).join(', '), partial: week.partial ? 'TRUE' : 'FALSE'
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Running it (needs the Discord client and the sheet module; everything else is above)
+// ---------------------------------------------------------------------------
+
+const {
+  SlashCommandBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits
+} = require('discord.js');
+
+const NO_PINGS = { parse: [] };
+const EVERY_MS = 30 * 60 * 1000;
+const DRAW_ID = 'caps:draw';
+
+const command = new SlashCommandBuilder()
+  .setName('caps').setDescription('ADMIN: weekly citadel cappers (raffle)')
+  .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+  .addSubcommand(c => c.setName('list').setDescription('Who capped this week (reads RSClanTrack now)'))
+  .addSubcommand(c => c.setName('draw').setDescription('Draw a raffle winner (posted in the cappers log channel)')
+    .addStringOption(o => o.setName('week').setDescription('Which week (default: the last finished week)')
+      .addChoices({ name: 'Last finished week', value: 'last' }, { name: 'This week so far', value: 'this' })));
+
+const drawRow = () => new ActionRowBuilder().addComponents(
+  new ButtonBuilder().setCustomId(DRAW_ID).setLabel('Draw winner').setEmoji('🎲').setStyle(ButtonStyle.Success));
+
+const dateText = ms => `<t:${Math.floor(ms / 1000)}:D>`;
+
+function start({ client, sheet }) {
+  let state;           // undefined = not read from Settings yet
+  let lastWeek;        // undefined = not read yet
+  let running = false;
+  let failures = 0;
+  const unsaved = new Map(); // weekId -> row the sheet hasn't taken yet (retried every run)
+  let sheetWarned = false;
+  let savedOnce = false; // write this week's sheet row once after every start
+
+  /** Saves week rows in the Cappers tab; anything that fails is tried again next run. */
+  async function saveRows(rows) {
+    for (const r of rows) unsaved.set(r.weekId, r);
+    for (const [id, r] of [...unsaved]) {
+      const res = await sheet.saveCapWeek(r);
+      if (res.ok) { unsaved.delete(id); continue; }
+      if (!sheetWarned) {
+        sheetWarned = true;
+        console.error(`⚠️ Cappers log: can't write the Cappers tab (${res.error}). ` +
+          (/unknown action/.test(res.error || '') ? 'Paste the new gas/Code.gs into Apps Script and redeploy (Manage deployments → New version).' : 'Will retry.'));
+      }
+      return;
+    }
+    sheetWarned = false;
+  }
+
+  const pin = async (m, on) => { if (m && m.pinned !== on) await (on ? m.pin() : m.unpin()).catch(err => console.error(`⚠️ Cappers log: can't ${on ? 'pin' : 'unpin'} (needs Manage Messages / Pin Messages): ${err.message}`)); };
+
+  const loadSaved = () => {
+    const raw = sheet.getRawSettings();
+    if (state === undefined) state = readState(raw.Cap_Week_State);
+    if (lastWeek === undefined) lastWeek = readLastWeek(raw.Cap_Last_Week);
+  };
+
+  /** Reads the site and updates the live message. Returns an error text or ''. */
+  async function run() {
+    const s = readCapSettings(sheet.getRawSettings());
+    if (!s.channelId) return 'the cappers log is off (Settings: Cap_Log_Channel_ID is empty)';
+    if (!sheet.isAvailable()) return 'the sheet is not reachable right now';
+    if (running) return '';
+    running = true;
+    try {
+      loadSaved();
+      let current;
+      try {
+        current = await fetchCappers(s.clanId);
+        failures = 0;
+      } catch (err) {
+        if (++failures === 1 || failures % 12 === 0) console.error(`⚠️ Cappers log: can't read RSClanTrack (${failures}x): ${err.message}`);
+        return `can't read RSClanTrack right now (${err.message})`;
+      }
+      const t = Date.now();
+      const res = step(state, current, t);
+      const channel = await client.channels.fetch(s.channelId).catch(() => null);
+      if (!channel?.send) { console.error('⚠️ Cappers log: the bot cannot post in Cap_Log_Channel_ID.'); return 'the bot cannot post in Cap_Log_Channel_ID'; }
+
+      if (res.finished) {
+        const f = res.finished;
+        const files = f.names.length > 60 ? [{ attachment: Buffer.from(sorted(f.names).join('\n'), 'utf8'), name: 'cappers.txt' }] : [];
+        const payload = { embeds: [weekEmbed(f, { now: t, clanId: s.clanId })], files, components: [drawRow()], allowedMentions: NO_PINGS };
+        const old = f.messageId ? await channel.messages.fetch(f.messageId).catch(() => null) : null;
+        let finalMsg = old;
+        if (old) await old.edit(payload).catch(err => console.error(`⚠️ Cappers log: final edit failed: ${err.message}`));
+        else finalMsg = await channel.send(payload).catch(err => { console.error(`⚠️ Cappers log: final post failed: ${err.message}`); return null; });
+        // Pinned: this week + the last finished week (with its draw button). The week before that is unpinned.
+        await pin(finalMsg, true);
+        if (lastWeek?.messageId) await pin(await channel.messages.fetch(lastWeek.messageId).catch(() => null), false);
+        lastWeek = { start: f.start, end: f.end, names: f.names, messageId: finalMsg?.id || '', winners: [], partial: f.partial };
+        await sheet.setSetting('Cap_Last_Week', JSON.stringify(lastWeek));
+        await saveRows([weekRow(lastWeek, 'final')]);
+        console.log(`🏰 Citadel week finished: ${f.names.length} capped.`);
+      }
+
+      state = res.state;
+      let changed = res.changed;
+      const live = { embeds: [weekEmbed(state, { now: t, clanId: s.clanId })], allowedMentions: NO_PINGS };
+      const msg = state.messageId ? await channel.messages.fetch(state.messageId).catch(() => null) : null;
+      if (msg) { await msg.edit(live).catch(err => console.error(`⚠️ Cappers log: edit failed: ${err.message}`)); await pin(msg, true); }
+      else {
+        const sent = await channel.send(live).catch(err => { console.error(`⚠️ Cappers log: post failed: ${err.message}`); return null; });
+        if (sent) { state = { ...state, messageId: sent.id }; changed = true; await pin(sent, true); }
+      }
+      if (changed || !savedOnce) {
+        savedOnce = true;
+        await sheet.setSetting('Cap_Week_State', JSON.stringify(state));
+        await saveRows([weekRow(state, 'live')]);
+      } else if (unsaved.size) await saveRows([]);
+      return '';
+    } catch (err) {
+      console.error(`❌ Cappers log failed: ${err.message}`);
+      return err.message;
+    } finally {
+      running = false;
+    }
+  }
+
+  const ephemeral = p => ({ ...p, flags: MessageFlags.Ephemeral, allowedMentions: NO_PINGS });
+  const isAdmin = i => Boolean(i.memberPermissions?.has(PermissionFlagsBits.ManageGuild));
+
+  /** Draws from 'last' (finished) or 'this' week, posts the result in the log channel. */
+  async function draw(i, which) {
+    loadSaved();
+    const s = readCapSettings(sheet.getRawSettings());
+    const week = which === 'this' ? state : lastWeek;
+    if (!week) return i.editReply({ content: which === 'this' ? 'No week is being tracked yet.' : 'No week has finished yet since the cappers log started. Use **This week so far**, or wait for the week to end.' });
+    const winners = which === 'this' ? [] : week.winners;
+    const pick = drawWinner(week.names, winners);
+    if (!pick) return i.editReply({ content: week.names.length ? 'Everyone on that list has already won a draw.' : 'Nobody capped that week, so there is nobody to draw.' });
+    const n = winners.length + 1;
+    const label = which === 'this' ? `this week so far (started ${dateText(week.start)})` : `week ${dateText(week.start)} → ${dateText(week.end)}`;
+    const text = `🎲 **Raffle draw${which === 'this' ? '' : ` #${n}`}**, ${label}\nWinner: **${pick.winner}** (picked at random from ${pick.pool} capper${pick.pool === 1 ? '' : 's'}${winners.length ? ', earlier winners left out' : ''}). Drawn by <@${i.user.id}>.`;
+    const channel = s.channelId ? await client.channels.fetch(s.channelId).catch(() => null) : null;
+    const posted = channel?.send ? await channel.send({ content: text, allowedMentions: NO_PINGS }).catch(() => null) : null;
+    if (which !== 'this') {
+      lastWeek = { ...lastWeek, winners: [...winners, pick.winner] };
+      await sheet.setSetting('Cap_Last_Week', JSON.stringify(lastWeek));
+      await saveRows([weekRow(lastWeek, 'final')]);
+    }
+    console.log(`🎲 Cappers raffle: ${pick.winner} (draw ${n}, ${pick.pool} in the pool) by ${i.user.tag}.`);
+    return i.editReply({ content: posted ? `Done: **${pick.winner}**. Posted in <#${s.channelId}>.` : `**${pick.winner}** (could not post it in the log channel, so note it down).` });
+  }
+
+  /** Our slash command and button. Returns true if the interaction was ours. */
+  async function handle(i) {
+    const mine = (i.isChatInputCommand() && i.commandName === 'caps') || (i.isButton() && i.customId === DRAW_ID);
+    if (!mine) return false;
+    if (!isAdmin(i)) { await i.reply(ephemeral({ content: 'Only admins can use this.' })); return true; }
+    await i.deferReply({ flags: MessageFlags.Ephemeral });
+
+    if (i.isButton()) {
+      loadSaved();
+      if (!lastWeek || lastWeek.messageId !== i.message.id) { await i.editReply({ content: 'This is an older week; the bot only keeps the last finished week. Its list is in the message above.' }); return true; }
+      await draw(i, 'last');
+      return true;
+    }
+    const sub = i.options.getSubcommand();
+    if (sub === 'draw') { await draw(i, i.options.getString('week') || 'last'); return true; }
+
+    // list
+    const problem = await run();
+    loadSaved();
+    if (!state) { await i.editReply({ content: `Nothing tracked yet${problem ? `: ${problem}` : '.'}` }); return true; }
+    const embed = weekEmbed(state, { now: Date.now(), clanId: readCapSettings(sheet.getRawSettings()).clanId });
+    const extra = [problem ? `⚠️ ${problem} (showing the last saved list).` : '', lastWeek ? `Last finished week: ${lastWeek.names.length} capped${lastWeek.winners.length ? `, winners so far: ${lastWeek.winners.join(', ')}` : ''}.` : ''].filter(Boolean).join('\n');
+    await i.editReply({ content: extra || undefined, embeds: [embed] });
+    return true;
+  }
+
+  const s = readCapSettings(sheet.getRawSettings());
+  console.log(`🏰 Cappers log: ${s.channelId ? `ON (channel ${s.channelId}, RSClanTrack clan ${s.clanId})` : 'OFF (Settings: Cap_Log_Channel_ID is empty)'}.`);
+  setTimeout(run, 30 * 1000);
+  setInterval(run, EVERY_MS);
+  return { run, handle };
+}
+
+module.exports = {
+  parseRoster, fetchCappers, fetchPage, readState, readLastWeek, looksReset, step, weekEmbed, sorted, drawWinner,
+  weekRow, readCapSettings, start, command: command.toJSON(), CAP_TITLE
+};
