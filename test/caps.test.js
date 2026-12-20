@@ -131,6 +131,25 @@ const page = (rows, p = 1, of = 1) => `<div role="row"><span role="columnheader"
     assert.equal(big.files.length, 1);
   });
 
+  await test('reset guess: read from the clan page, weeks shown reset → reset', () => {
+    const html = '<p class="x">Build Tick Reset:</p>\n<div><p class="y">\n   Friday 09:57 PM UTC</p></div><span>46% Confident</span>';
+    const g = c.parseResetGuess(html);
+    assert.deepEqual(g, { day: 5, hour: 21, minute: 57, confidence: 46, guessed: true });
+    assert.equal(c.parseResetGuess('nothing here'), null);
+    assert.equal(c.parseResetGuess(html.replace('09:57 PM', '12:05 AM')).hour, 0);
+    const iso = x => new Date(x).toISOString();
+    // first (partial) week: bot started Wed 16 Dec, saw the reset Sat 00:33
+    const last = c.weekSpan({ start: Date.parse('2026-12-16T06:48:58Z'), end: Date.parse('2026-12-19T00:33:58Z'), partial: true }, g);
+    assert.equal(iso(last.from), '2026-12-11T21:57:00.000Z');
+    assert.equal(iso(last.to), '2026-12-18T21:57:00.000Z');
+    const live = c.weekSpan({ start: Date.parse('2026-12-19T00:33:58Z'), partial: false }, g);
+    assert.equal(iso(live.to), '2026-12-25T21:57:00.000Z');
+    // a detection far from the guess is shown as it is
+    const off = c.weekSpan({ start: Date.parse('2026-12-21T10:00:00Z'), partial: false }, g);
+    assert.equal(iso(off.from), '2026-12-21T10:00:00.000Z');
+    assert.equal(c.resetBefore(Date.parse('2026-12-18T21:57:00Z'), g), Date.parse('2026-12-18T21:57:00Z'));
+  });
+
   await test('last finished week survives a restart', () => {
     const w = { start: T, end: T + 7 * DAY, names: ['A', 'B'], messageId: '9', winners: ['A'], partial: false };
     assert.deepEqual(c.readLastWeek(JSON.stringify(w)), w);

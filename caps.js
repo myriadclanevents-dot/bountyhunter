@@ -49,6 +49,60 @@ async function fetchPage(clanId, page) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Weekly reset: RSClanTrack's guess ("Build Tick Reset: Friday 09:57 PM UTC, 46% Confident").
+// Only a guideline for labelling weeks; the bot still sees the reset itself on the roster.
+// ---------------------------------------------------------------------------
+const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const DEFAULT_RESET = { day: 5, hour: 21, minute: 57, confidence: null, guessed: false }; // Fri 21:57 UTC
+const WEEK = 7 * 24 * 3600 * 1000;
+
+/** The clan page's reset guess → { day (0=Sun), hour, minute (UTC), confidence } or null. */
+function parseResetGuess(html) {
+  const m = String(html).match(/Build Tick Reset:[\s\S]{0,800}?(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\s+(\d{1,2}):(\d{2})\s*(AM|PM)\s*UTC/i);
+  if (!m) return null;
+  let hour = Number(m[2]) % 12;
+  if (/pm/i.test(m[4])) hour += 12;
+  const minute = Number(m[3]);
+  if (hour > 23 || minute > 59) return null;
+  const c = String(html).slice(m.index, m.index + 2000).match(/(\d{1,3})%\s*Confident/i);
+  return { day: DAYS.indexOf(m[1].toLowerCase()), hour, minute, confidence: c ? Number(c[1]) : null, guessed: true };
+}
+
+async function fetchResetGuess(clanId) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${SITE}/clans/${encodeURIComponent(clanId)}/`, { headers: { 'User-Agent': 'MyriadClanBot/1.0' }, signal: controller.signal });
+    if (!res.ok) throw new Error(`RSClanTrack HTTP ${res.status}`);
+    return parseResetGuess(await res.text());
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The last reset (per `reset`) at or before `ms`. */
+function resetBefore(ms, reset = DEFAULT_RESET) {
+  const d = new Date(ms);
+  const at = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), reset.hour, reset.minute);
+  let t = at - ((d.getUTCDay() - reset.day + 7) % 7) * 24 * 3600 * 1000;
+  if (t > ms) t -= WEEK;
+  return t;
+}
+
+/**
+ * The week's dates as the clan thinks of them: reset → reset.
+ * A detected time that is far off the guess (more than 1 day after it) is shown as it is.
+ */
+function weekSpan({ start, end = null, partial }, reset = DEFAULT_RESET) {
+  const snap = ms => { const r = resetBefore(ms, reset); return ms - r <= 24 * 3600 * 1000 ? r : ms; };
+  const from = partial ? resetBefore(start, reset) : snap(start);
+  return { from, to: end ? snap(end) : from + WEEK, trackedFrom: partial ? start : null };
+}
+
+const resetText = r => `${DAYS[r.day][0].toUpperCase()}${DAYS[r.day].slice(1)} ${String(r.hour).padStart(2, '0')}:${String(r.minute).padStart(2, '0')} UTC` +
+  (r.guessed ? ` (RSClanTrack's guess${r.confidence != null ? `, ${r.confidence}% sure` : ''})` : ' (usual time)');
+
 /** Everyone the site shows as capped this week. Throws if the site can't be read. */
 async function fetchCappers(clanId, getPage = fetchPage) {
   const names = [];
@@ -112,7 +166,7 @@ const sorted = names => [...names].sort((a, b) => a.localeCompare(b, 'en', { sen
 
 /** The embed for a week (live or final). Title starts with CAP_TITLE so channel cleanup keeps it. */
 const CAP_TITLE = '🏰 Citadel cappers';
-function weekEmbed({ start, end = null, names, partial }, { now, clanId }) {
+function weekEmbed({ start, end = null, names, partial }, { now, clanId, reset = DEFAULT_RESET }) {
   const list = sorted(names);
   let body = list.length ? list.map((n, i) => `${i + 1}. ${n}`).join('\n') : '*Nobody yet.*';
   if (body.length > 3600) {
@@ -120,16 +174,17 @@ function weekEmbed({ start, end = null, names, partial }, { now, clanId }) {
     for (const line of body.split('\n')) { if ((cut + line).length > 3500) break; cut += `${line}\n`; }
     body = `${cut}… and more (full list in the text file)`;
   }
-  const since = `<t:${Math.floor(start / 1000)}:f>`;
+  const ts = (ms, f = 'f') => `<t:${Math.floor(ms / 1000)}:${f}>`;
+  const span = weekSpan({ start, end, partial }, reset);
   const header = end
-    ? `**Final: ${list.length} capped.** Week from ${since} to <t:${Math.floor(end / 1000)}:f>.`
-    : `**${list.length} capped so far.** Week started ${since}. Updated <t:${Math.floor(now / 1000)}:R>.`;
-  const note = partial ? '\n*The bot started tracking in the middle of this week: anyone who capped before then may be missing.*' : '';
+    ? `**Final: ${list.length} capped.** Week ${ts(span.from)} → ${ts(span.to)}.`
+    : `**${list.length} capped so far.** Week started ${ts(span.from)}, next reset about ${ts(span.to)} (${ts(span.to, 'R')}). Updated ${ts(now, 'R')}.`;
+  const note = partial ? `\n*The bot started tracking in the middle of this week (${ts(start)}): anyone who capped before then may be missing.*` : '';
   return {
     title: `${CAP_TITLE}${end ? ' (final)' : ' (this week)'}`,
     description: `${header}${note}\n\n${body}`,
     color: end ? 0x2ecc71 : 0x3498db,
-    footer: { text: `Source: RSClanTrack (updates about once an hour) · clan ${clanId}` }
+    footer: { text: `Source: RSClanTrack (updates about once an hour) · clan ${clanId} · reset ${resetText(reset)}` }
   };
 }
 
@@ -231,7 +286,15 @@ function start({ client, sheet }) {
   const unsaved = new Map(); // weekId -> row the sheet hasn't taken yet (retried every run)
   let sheetWarned = false;
   let savedOnce = false;
-  let buttonsFixed = false; // write this week's sheet row once after every start
+  let buttonsFixed = false;
+  let reset = DEFAULT_RESET; // RSClanTrack's guess of the weekly reset, refreshed every 6 h
+  let resetReadAt = 0;
+  async function refreshReset(clanId) {
+    if (Date.now() - resetReadAt < 6 * 3600 * 1000) return;
+    resetReadAt = Date.now();
+    const g = await fetchResetGuess(clanId).catch(err => { console.warn(`⚠️ Cappers log: can't read RSClanTrack's reset guess (${err.message}); using ${resetText(reset)}.`); return null; });
+    if (g) { if (g.day !== reset.day || g.hour !== reset.hour || g.minute !== reset.minute) console.log(`🏰 Cappers log: weekly reset ${resetText(g)}.`); reset = g; }
+  } // write this week's sheet row once after every start
 
   /** Saves week rows in the Cappers tab; anything that fails is tried again next run. */
   async function saveRows(rows) {
@@ -266,6 +329,7 @@ function start({ client, sheet }) {
     running = true;
     try {
       loadSaved();
+      await refreshReset(s.clanId);
       let current;
       try {
         current = await fetchCappers(s.clanId);
@@ -282,7 +346,7 @@ function start({ client, sheet }) {
       if (res.finished) {
         const f = res.finished;
         const files = f.names.length > 60 ? [{ attachment: Buffer.from(sorted(f.names).join('\n'), 'utf8'), name: 'cappers.txt' }] : [];
-        const payload = { embeds: [weekEmbed(f, { now: t, clanId: s.clanId })], files, components: [drawRow()], allowedMentions: NO_PINGS };
+        const payload = { embeds: [weekEmbed(f, { now: t, clanId: s.clanId, reset })], files, components: [drawRow()], allowedMentions: NO_PINGS };
         const old = f.messageId ? await channel.messages.fetch(f.messageId).catch(() => null) : null;
         let finalMsg = old;
         if (old) await old.edit(payload).catch(err => console.error(`⚠️ Cappers log: final edit failed: ${err.message}`));
@@ -296,16 +360,16 @@ function start({ client, sheet }) {
         console.log(`🏰 Citadel week finished: ${f.names.length} capped.`);
       }
 
-      // Once after a start: give the last finished week's message the current buttons.
+      // Once after a start: give the last finished week's message the current buttons and date labels.
       if (!buttonsFixed && lastWeek?.messageId) {
         buttonsFixed = true;
         const m = await channel.messages.fetch(lastWeek.messageId).catch(() => null);
-        if (m) await m.edit({ components: [drawRow()] }).catch(() => {});
+        if (m) await m.edit({ embeds: [weekEmbed(lastWeek, { now: t, clanId: s.clanId, reset })], components: [drawRow()] }).catch(() => {});
       }
 
       state = res.state;
       let changed = res.changed;
-      const live = { embeds: [weekEmbed(state, { now: t, clanId: s.clanId })], components: [liveRow()], allowedMentions: NO_PINGS };
+      const live = { embeds: [weekEmbed(state, { now: t, clanId: s.clanId, reset })], components: [liveRow()], allowedMentions: NO_PINGS };
       const msg = state.messageId ? await channel.messages.fetch(state.messageId).catch(() => null) : null;
       if (msg) { await msg.edit(live).catch(err => console.error(`⚠️ Cappers log: edit failed: ${err.message}`)); await pin(msg, true); }
       else {
@@ -339,7 +403,8 @@ function start({ client, sheet }) {
     const pick = drawWinner(week.names, winners);
     if (!pick) return i.editReply({ content: week.names.length ? 'Everyone on that list has already won a draw.' : 'Nobody capped that week, so there is nobody to draw.' });
     const n = winners.length + 1;
-    const label = which === 'this' ? `this week so far (started ${dateText(week.start)})` : `week ${dateText(week.start)} → ${dateText(week.end)}`;
+    const span = weekSpan(week, reset);
+    const label = which === 'this' ? `this week so far (started ${dateText(span.from)})` : `week ${dateText(span.from)} → ${dateText(span.to)}`;
     const text = `${which === 'this' ? '🧪 **TEST spin (not counted)**' : `🎲 **Raffle draw #${n}**`}, ${label}\n${which === 'this' ? 'Landed on' : 'Winner'}: **${pick.winner}** (picked at random from ${pick.pool} capper${pick.pool === 1 ? '' : 's'}${winners.length ? ', earlier winners left out' : ''}). Drawn by <@${i.user.id}>.`;
     const channel = s.channelId ? await client.channels.fetch(s.channelId).catch(() => null) : null;
     let posted = null;
@@ -389,7 +454,7 @@ function start({ client, sheet }) {
     const problem = await run();
     loadSaved();
     if (!state) { await i.editReply({ content: `Nothing tracked yet${problem ? `: ${problem}` : '.'}` }); return true; }
-    const embed = weekEmbed(state, { now: Date.now(), clanId: readCapSettings(sheet.getRawSettings()).clanId });
+    const embed = weekEmbed(state, { now: Date.now(), clanId: readCapSettings(sheet.getRawSettings()).clanId, reset });
     const extra = [problem ? `⚠️ ${problem} (showing the last saved list).` : '', lastWeek ? `Last finished week: ${lastWeek.names.length} capped${lastWeek.winners.length ? `, winners so far: ${lastWeek.winners.join(', ')}` : ''}.` : ''].filter(Boolean).join('\n');
     await i.editReply({ content: extra || undefined, embeds: [embed] });
     return true;
@@ -404,5 +469,5 @@ function start({ client, sheet }) {
 
 module.exports = {
   parseRoster, fetchCappers, fetchPage, readState, readLastWeek, looksReset, step, weekEmbed, sorted, drawWinner,
-  weekRow, readCapSettings, copyPayload, start, command: command.toJSON(), CAP_TITLE
+  weekRow, readCapSettings, copyPayload, parseResetGuess, fetchResetGuess, resetBefore, weekSpan, resetText, DEFAULT_RESET, start, command: command.toJSON(), CAP_TITLE
 };
