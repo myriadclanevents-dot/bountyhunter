@@ -158,7 +158,7 @@ function drawWinner(names, winners = [], random = n => require('crypto').randomI
   const done = new Set(winners.map(key));
   const left = sorted(names).filter(n => !done.has(key(n)));
   if (!left.length) return null;
-  return { winner: left[random(left.length)], pool: left.length };
+  return { winner: left[random(left.length)], pool: left.length, left };
 }
 
 /** A week as a row of the Cappers tab (sheet). */
@@ -181,6 +181,18 @@ const {
 const NO_PINGS = { parse: [] };
 const EVERY_MS = 30 * 60 * 1000;
 const DRAW_ID = 'caps:draw';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/** Wheel GIF of the draw, or null if it can't be made (then the draw is posted as plain text). */
+function wheelFile(left, winner) {
+  try {
+    const { spinGif } = require('./wheel');
+    const order = [...left];
+    for (let k = order.length - 1; k > 0; k--) { const j = Math.floor(Math.random() * (k + 1)); [order[k], order[j]] = [order[j], order[k]]; }
+    const { buffer, spinMs } = spinGif(order, winner);
+    return { file: { attachment: buffer, name: 'raffle-wheel.gif' }, spinMs };
+  } catch (e) { console.warn('⚠️ Cappers raffle: wheel GIF failed, posting text only:', e.message); return null; }
+}
 
 const command = new SlashCommandBuilder()
   .setName('caps').setDescription('ADMIN: weekly citadel cappers (raffle)')
@@ -306,7 +318,16 @@ function start({ client, sheet }) {
     const label = which === 'this' ? `this week so far (started ${dateText(week.start)})` : `week ${dateText(week.start)} → ${dateText(week.end)}`;
     const text = `🎲 **Raffle draw${which === 'this' ? '' : ` #${n}`}**, ${label}\nWinner: **${pick.winner}** (picked at random from ${pick.pool} capper${pick.pool === 1 ? '' : 's'}${winners.length ? ', earlier winners left out' : ''}). Drawn by <@${i.user.id}>.`;
     const channel = s.channelId ? await client.channels.fetch(s.channelId).catch(() => null) : null;
-    const posted = channel?.send ? await channel.send({ content: text, allowedMentions: NO_PINGS }).catch(() => null) : null;
+    let posted = null;
+    if (channel?.send) {
+      const wheel = pick.pool > 1 ? wheelFile(pick.left, pick.winner) : null;
+      if (wheel) {
+        // Spin first, reveal the name in text once the wheel has stopped.
+        posted = await channel.send({ content: `🎡 **Spinning the raffle wheel**, ${label}… (${pick.pool} capper${pick.pool === 1 ? '' : 's'})`, files: [wheel.file], allowedMentions: NO_PINGS }).catch(e => { console.warn('⚠️ Cappers raffle: wheel post failed:', e.message); return null; });
+        if (posted) { await sleep(wheel.spinMs + 800); await posted.edit({ content: text, allowedMentions: NO_PINGS }).catch(() => {}); }
+      }
+      if (!posted) posted = await channel.send({ content: text, allowedMentions: NO_PINGS }).catch(() => null);
+    }
     if (which !== 'this') {
       lastWeek = { ...lastWeek, winners: [...winners, pick.winner] };
       await sheet.setSetting('Cap_Last_Week', JSON.stringify(lastWeek));

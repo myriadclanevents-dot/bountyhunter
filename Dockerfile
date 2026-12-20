@@ -1,8 +1,10 @@
 # syntax=docker/dockerfile:1
-# Bounty Hunter bot — plain Node, no native modules.
-# (Like pb-bot and unlike the bingo bot there is no `canvas` here, so no
-# Cairo/Pango libs: boards are Discord embeds, not generated images.)
+# Bounty Hunter bot — Node. Boards are Discord embeds; the only image is the
+# cappers raffle wheel GIF (@napi-rs/canvas: prebuilt, no Cairo/Pango needed,
+# but it needs a font on the system or the names come out blank).
 FROM node:20-bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 

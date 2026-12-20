@@ -103,13 +103,26 @@ const page = (rows, p = 1, of = 1) => `<div role="row"><span role="columnheader"
 
   await test('draw: random pick, earlier winners left out, null when nobody is left', () => {
     const first = () => 0;
-    assert.deepEqual(c.drawWinner(['c', 'B', 'a'], [], first), { winner: 'a', pool: 3 });
-    assert.deepEqual(c.drawWinner(['c', 'B', 'a'], ['A'], first), { winner: 'B', pool: 2 });
+    assert.deepEqual(c.drawWinner(['c', 'B', 'a'], [], first), { winner: 'a', pool: 3, left: ['a', 'B', 'c'] });
+    assert.deepEqual(c.drawWinner(['c', 'B', 'a'], ['A'], first), { winner: 'B', pool: 2, left: ['B', 'c'] });
     assert.equal(c.drawWinner(['a'], ['a']), null);
     assert.equal(c.drawWinner([], []), null);
     const seen = new Set();
     for (let k = 0; k < 200; k++) seen.add(c.drawWinner(['x', 'y', 'z']).winner);
     assert.equal(seen.size, 3);
+  });
+
+  await test('wheel: always stops on the winner, makes a GIF under 10 MB', () => {
+    const w = require('../wheel');
+    for (let k = 0; k < 500; k++) {
+      const n = 1 + (k % 70), win = (k * 7) % n;
+      assert.equal(w.sliceAt(n, w.stopAngle(n, win)), win);
+    }
+    const names = Array.from({ length: 30 }, (_, i) => 'Capper ' + i);
+    const { buffer } = w.spinGif(names, 'Capper 17');
+    assert.equal(buffer.subarray(0, 6).toString(), 'GIF89a');
+    assert.ok(buffer.length < 10e6);
+    assert.throws(() => w.spinGif(names, 'nobody'));
   });
 
   await test('last finished week survives a restart', () => {
