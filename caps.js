@@ -103,6 +103,46 @@ function weekSpan({ start, end = null, partial }, reset = DEFAULT_RESET) {
 const resetText = r => `${DAYS[r.day][0].toUpperCase()}${DAYS[r.day].slice(1)} ${String(r.hour).padStart(2, '0')}:${String(r.minute).padStart(2, '0')} UTC` +
   (r.guessed ? ` (RSClanTrack's guess${r.confidence != null ? `, ${r.confidence}% sure` : ''})` : ' (usual time)');
 
+// ---------------------------------------------------------------------------
+// Citadel Tracker (another bot, posts in a log channel): "Thanks **Name** for capping in the Citadel on <t:123:F>!"
+// Used only to double-check RSClanTrack: ✅ when both lists agree.
+// ---------------------------------------------------------------------------
+const TRACKER_LINE = /Thanks \*\*(.+?)\*\* for capping in the Citadel on <t:(\d+)(?::\w)?>/i;
+const TRACKER_ANY = /Thanks \*\*.+?\*\* for .+? on <t:\d+/i;
+
+/** A Citadel Tracker message → { name, t } for a cap, or null. */
+function parseTrackerCap(content) {
+  const m = String(content || '').match(TRACKER_LINE);
+  return m ? { name: m[1].trim(), t: Number(m[2]) * 1000 } : null;
+}
+
+/**
+ * RSClanTrack's names vs the tracker's caps in [from, to).
+ * covered = the tracker was already running when the week began (else it can't be a full check).
+ */
+function reconcile(names, caps, { from, to }, trackerSince) {
+  const inWeek = caps.filter(c => c.t >= from && c.t < to);
+  const tr = new Map(); for (const c of inWeek) if (!tr.has(key(c.name))) tr.set(key(c.name), c.name);
+  const rs = new Map(names.map(n => [key(n), n]));
+  const onlyTracker = sorted([...tr].filter(([k]) => !rs.has(k)).map(([, n]) => n));
+  const onlyRs = sorted([...rs].filter(([k]) => !tr.has(k)).map(([, n]) => n));
+  const covered = trackerSince != null && trackerSince <= from;
+  return { ok: covered && !onlyTracker.length && !onlyRs.length, covered, onlyTracker, onlyRs, both: rs.size - onlyRs.length, trackerCount: tr.size, trackerSince };
+}
+
+/** One or two lines for the embed. */
+function reconcileText(r, { live = false } = {}) {
+  if (!r) return '';
+  const list = a => (a.length > 15 ? `${a.slice(0, 15).join(', ')} +${a.length - 15} more` : a.join(', '));
+  const diff = [r.onlyTracker.length ? `only in the tracker: ${list(r.onlyTracker)}` : '', r.onlyRs.length ? `only on RSClanTrack: ${list(r.onlyRs)}` : ''].filter(Boolean).join(' · ');
+  if (!r.covered) {
+    return `ℹ️ Citadel Tracker: can't fully check this week, it started ${r.trackerSince ? `<t:${Math.floor(r.trackerSince / 1000)}:f>` : 'after this week began'} (${r.both} of ${r.both + r.onlyRs.length} names are on both)` +
+      (r.onlyTracker.length ? `; only in the tracker: ${list(r.onlyTracker)}` : '') + '.';
+  }
+  if (r.ok) return `✅ **Matches the Citadel Tracker** (${r.both} capper${r.both === 1 ? '' : 's'} on both).`;
+  return `⚠️ **${live ? 'Not matching the Citadel Tracker yet' : 'Differs from the Citadel Tracker'}**: ${diff}.` + (live ? ' *(both update with a delay)*' : '');
+}
+
 /** Everyone the site shows as capped this week. Throws if the site can't be read. */
 async function fetchCappers(clanId, getPage = fetchPage) {
   const names = [];
@@ -166,7 +206,7 @@ const sorted = names => [...names].sort((a, b) => a.localeCompare(b, 'en', { sen
 
 /** The embed for a week (live or final). Title starts with CAP_TITLE so channel cleanup keeps it. */
 const CAP_TITLE = '🏰 Citadel cappers';
-function weekEmbed({ start, end = null, names, partial }, { now, clanId, reset = DEFAULT_RESET }) {
+function weekEmbed({ start, end = null, names, partial }, { now, clanId, reset = DEFAULT_RESET, check = '' }) {
   const list = sorted(names);
   let body = list.length ? list.map((n, i) => `${i + 1}. ${n}`).join('\n') : '*Nobody yet.*';
   if (body.length > 3600) {
@@ -182,7 +222,7 @@ function weekEmbed({ start, end = null, names, partial }, { now, clanId, reset =
   const note = partial ? `\n*The bot started tracking in the middle of this week (${ts(start)}): anyone who capped before then may be missing.*` : '';
   return {
     title: `${CAP_TITLE}${end ? ' (final)' : ' (this week)'}`,
-    description: `${header}${note}\n\n${body}`,
+    description: `${header}${note}${check ? `\n${check}` : ''}\n\n${body}`,
     color: end ? 0x2ecc71 : 0x3498db,
     footer: { text: `Source: RSClanTrack (updates about once an hour) · clan ${clanId} · reset ${resetText(reset)}` }
   };
@@ -193,7 +233,9 @@ function readCapSettings(raw = {}) {
   const str = v => String(v ?? '').trim();
   return {
     channelId: (str(raw.Cap_Log_Channel_ID).match(/\d{5,}/) || [''])[0],
-    clanId: (str(raw.Cap_RSClanTrack_Clan_ID).match(/\d+/) || ['3313'])[0]
+    clanId: (str(raw.Cap_RSClanTrack_Clan_ID).match(/\d+/) || ['3313'])[0],
+    // Citadel Tracker log channel to double-check against; 'off' = no check.
+    trackerChannelId: /^off$/i.test(str(raw.Cap_Tracker_Channel_ID)) ? '' : (str(raw.Cap_Tracker_Channel_ID).match(/\d{5,}/) || ['1258202167655796826'])[0]
   };
 }
 
@@ -289,6 +331,40 @@ function start({ client, sheet }) {
   let buttonsFixed = false;
   let reset = DEFAULT_RESET; // RSClanTrack's guess of the weekly reset, refreshed every 6 h
   let resetReadAt = 0;
+
+  // Citadel Tracker caps, read from its log channel (kept in memory, ~2 weeks back on start).
+  const tracker = { caps: new Map(), lastId: null, since: null, channelId: '', warned: false };
+  async function refreshTracker(channelId) {
+    if (!channelId) return false;
+    if (tracker.channelId !== channelId) Object.assign(tracker, { caps: new Map(), lastId: null, since: null, channelId });
+    const ch = await client.channels.fetch(channelId).catch(() => null);
+    if (!ch?.messages) { if (!tracker.warned) { tracker.warned = true; console.warn('⚠️ Cappers log: can\'t read the Citadel Tracker channel (needs View Channel + Read Message History).'); } return false; }
+    const { SnowflakeUtil } = require('discord.js');
+    const firstRead = !tracker.lastId;
+    let after = tracker.lastId || SnowflakeUtil.generate({ timestamp: Date.now() - 15 * 24 * 3600 * 1000 }).toString();
+    let oldestTracker = null;
+    for (let page = 0; page < 30; page++) {
+      const batch = await ch.messages.fetch({ after, limit: 100 }).catch(err => { if (!tracker.warned) { tracker.warned = true; console.warn(`⚠️ Cappers log: Citadel Tracker read failed: ${err.message}`); } return null; });
+      if (!batch) return tracker.lastId != null;
+      if (!batch.size) break;
+      for (const m of batch.values()) {
+        if (!m.author?.bot || !TRACKER_ANY.test(m.content)) continue;
+        if (oldestTracker == null || m.createdTimestamp < oldestTracker) oldestTracker = m.createdTimestamp;
+        const cap = parseTrackerCap(m.content);
+        if (cap) tracker.caps.set(m.id, cap);
+      }
+      after = [...batch.keys()].reduce((a, b) => (BigInt(b) > BigInt(a) ? b : a));
+      tracker.lastId = after;
+      if (batch.size < 100) break;
+    }
+    if (!tracker.lastId) tracker.lastId = after;
+    // The tracker's first post we can see = when it started (we looked 15 days back on the first read).
+    if (firstRead) tracker.since = oldestTracker ?? Date.now();
+    tracker.warned = false;
+    return true;
+  }
+  const checkFor = (week, live) => (tracker.since == null ? ''
+    : reconcileText(reconcile(week.names, [...tracker.caps.values()], weekSpan(week, reset), tracker.since), { live }));
   async function refreshReset(clanId) {
     if (Date.now() - resetReadAt < 6 * 3600 * 1000) return;
     resetReadAt = Date.now();
@@ -330,6 +406,7 @@ function start({ client, sheet }) {
     try {
       loadSaved();
       await refreshReset(s.clanId);
+      await refreshTracker(s.trackerChannelId).catch(err => console.warn(`⚠️ Cappers log: Citadel Tracker check failed: ${err.message}`));
       let current;
       try {
         current = await fetchCappers(s.clanId);
@@ -346,7 +423,7 @@ function start({ client, sheet }) {
       if (res.finished) {
         const f = res.finished;
         const files = f.names.length > 60 ? [{ attachment: Buffer.from(sorted(f.names).join('\n'), 'utf8'), name: 'cappers.txt' }] : [];
-        const payload = { embeds: [weekEmbed(f, { now: t, clanId: s.clanId, reset })], files, components: [drawRow()], allowedMentions: NO_PINGS };
+        const payload = { embeds: [weekEmbed(f, { now: t, clanId: s.clanId, reset, check: checkFor(f, false) })], files, components: [drawRow()], allowedMentions: NO_PINGS };
         const old = f.messageId ? await channel.messages.fetch(f.messageId).catch(() => null) : null;
         let finalMsg = old;
         if (old) await old.edit(payload).catch(err => console.error(`⚠️ Cappers log: final edit failed: ${err.message}`));
@@ -364,12 +441,12 @@ function start({ client, sheet }) {
       if (!buttonsFixed && lastWeek?.messageId) {
         buttonsFixed = true;
         const m = await channel.messages.fetch(lastWeek.messageId).catch(() => null);
-        if (m) await m.edit({ embeds: [weekEmbed(lastWeek, { now: t, clanId: s.clanId, reset })], components: [drawRow()] }).catch(() => {});
+        if (m) await m.edit({ embeds: [weekEmbed(lastWeek, { now: t, clanId: s.clanId, reset, check: checkFor(lastWeek, false) })], components: [drawRow()] }).catch(() => {});
       }
 
       state = res.state;
       let changed = res.changed;
-      const live = { embeds: [weekEmbed(state, { now: t, clanId: s.clanId, reset })], components: [liveRow()], allowedMentions: NO_PINGS };
+      const live = { embeds: [weekEmbed(state, { now: t, clanId: s.clanId, reset, check: checkFor(state, true) })], components: [liveRow()], allowedMentions: NO_PINGS };
       const msg = state.messageId ? await channel.messages.fetch(state.messageId).catch(() => null) : null;
       if (msg) { await msg.edit(live).catch(err => console.error(`⚠️ Cappers log: edit failed: ${err.message}`)); await pin(msg, true); }
       else {
@@ -454,7 +531,7 @@ function start({ client, sheet }) {
     const problem = await run();
     loadSaved();
     if (!state) { await i.editReply({ content: `Nothing tracked yet${problem ? `: ${problem}` : '.'}` }); return true; }
-    const embed = weekEmbed(state, { now: Date.now(), clanId: readCapSettings(sheet.getRawSettings()).clanId, reset });
+    const embed = weekEmbed(state, { now: Date.now(), clanId: readCapSettings(sheet.getRawSettings()).clanId, reset, check: checkFor(state, true) });
     const extra = [problem ? `⚠️ ${problem} (showing the last saved list).` : '', lastWeek ? `Last finished week: ${lastWeek.names.length} capped${lastWeek.winners.length ? `, winners so far: ${lastWeek.winners.join(', ')}` : ''}.` : ''].filter(Boolean).join('\n');
     await i.editReply({ content: extra || undefined, embeds: [embed] });
     return true;
@@ -469,5 +546,5 @@ function start({ client, sheet }) {
 
 module.exports = {
   parseRoster, fetchCappers, fetchPage, readState, readLastWeek, looksReset, step, weekEmbed, sorted, drawWinner,
-  weekRow, readCapSettings, copyPayload, parseResetGuess, fetchResetGuess, resetBefore, weekSpan, resetText, DEFAULT_RESET, start, command: command.toJSON(), CAP_TITLE
+  weekRow, readCapSettings, copyPayload, parseResetGuess, fetchResetGuess, parseTrackerCap, reconcile, reconcileText, resetBefore, weekSpan, resetText, DEFAULT_RESET, start, command: command.toJSON(), CAP_TITLE
 };

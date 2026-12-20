@@ -97,8 +97,9 @@ const page = (rows, p = 1, of = 1) => `<div role="row"><span role="columnheader"
   });
 
   await test('settings: off without a channel, clan 3313 by default', () => {
-    assert.deepEqual(c.readCapSettings({}), { channelId: '', clanId: '3313' });
-    assert.deepEqual(c.readCapSettings({ Cap_Log_Channel_ID: '<#123456789012>', Cap_RSClanTrack_Clan_ID: '42' }), { channelId: '123456789012', clanId: '42' });
+    assert.deepEqual(c.readCapSettings({}), { channelId: '', clanId: '3313', trackerChannelId: '1258202167655796826' });
+    assert.equal(c.readCapSettings({ Cap_Tracker_Channel_ID: 'off' }).trackerChannelId, '');
+    assert.deepEqual(c.readCapSettings({ Cap_Log_Channel_ID: '<#123456789012>', Cap_RSClanTrack_Clan_ID: '42' }), { channelId: '123456789012', clanId: '42', trackerChannelId: '1258202167655796826' });
   });
 
   await test('draw: random pick, earlier winners left out, null when nobody is left', () => {
@@ -148,6 +149,22 @@ const page = (rows, p = 1, of = 1) => `<div role="row"><span role="columnheader"
     const off = c.weekSpan({ start: Date.parse('2026-12-21T10:00:00Z'), partial: false }, g);
     assert.equal(iso(off.from), '2026-12-21T10:00:00.000Z');
     assert.equal(c.resetBefore(Date.parse('2026-12-18T21:57:00Z'), g), Date.parse('2026-12-18T21:57:00Z'));
+  });
+
+  await test('citadel tracker: parse caps, ✅ only when both lists agree over a covered week', () => {
+    assert.deepEqual(c.parseTrackerCap('<:ClanChat:1> Thanks **Blingbling 1** for capping in the Citadel on <t:1797730460:F>!'), { name: 'Blingbling 1', t: 1797730460000 });
+    assert.equal(c.parseTrackerCap('<:ClanChat:1> Thanks **UKTTT** for visiting the Citadel on <t:1797733998:F>!'), null);
+    const wk = { from: 1000, to: 9000 };
+    const caps = [{ name: 'Blingbling_1', t: 2000 }, { name: 'tune o', t: 3000 }, { name: 'Late', t: 9500 }];
+    const ok = c.reconcile(['Blingbling 1', 'Tune O'], caps, wk, 500);
+    assert.equal(ok.ok, true);
+    assert.ok(c.reconcileText(ok).startsWith('✅'));
+    const bad = c.reconcile(['Tune O', 'Splonge'], caps, wk, 500);
+    assert.deepEqual([bad.ok, bad.onlyTracker, bad.onlyRs], [false, ['Blingbling_1'], ['Splonge']]);
+    assert.ok(c.reconcileText(bad).startsWith('⚠️'));
+    const early = c.reconcile(['Blingbling 1', 'Tune O'], caps, wk, 1500); // tracker began after the week did
+    assert.equal(early.ok, false);
+    assert.ok(c.reconcileText(early).startsWith('ℹ️'));
   });
 
   await test('last finished week survives a restart', () => {
