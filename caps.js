@@ -120,12 +120,18 @@ function parseTrackerCap(content) {
  * RSClanTrack's names vs the tracker's caps in [from, to).
  * covered = the tracker was already running when the week began (else it can't be a full check).
  */
-function reconcile(names, caps, { from, to }, trackerSince) {
-  const inWeek = caps.filter(c => c.t >= from && c.t < to);
-  const tr = new Map(); for (const c of inWeek) if (!tr.has(key(c.name))) tr.set(key(c.name), c.name);
+// Caps this close to a reset can land in either week (the reset time is a guess, and RSClanTrack
+// updates late): they never count as a difference, whichever week RSClanTrack put them in.
+const RESET_GRACE_MS = 3 * 3600 * 1000;
+function reconcile(names, caps, { from, to }, trackerSince, grace = RESET_GRACE_MS) {
+  const near = t => Math.abs(t - from) < grace || Math.abs(t - to) < grace;
+  const toMap = list => { const m = new Map(); for (const c of list) if (!m.has(key(c.name))) m.set(key(c.name), c.name); return m; };
+  const tr = toMap(caps.filter(c => c.t >= from && c.t < to));          // tracker says: this week
+  const sure = toMap(caps.filter(c => c.t >= from && c.t < to && !near(c.t)));
+  const maybe = toMap(caps.filter(c => c.t >= from - grace && c.t < to + grace)); // could be this week
   const rs = new Map(names.map(n => [key(n), n]));
-  const onlyTracker = sorted([...tr].filter(([k]) => !rs.has(k)).map(([, n]) => n));
-  const onlyRs = sorted([...rs].filter(([k]) => !tr.has(k)).map(([, n]) => n));
+  const onlyTracker = sorted([...sure].filter(([k]) => !rs.has(k)).map(([, n]) => n));
+  const onlyRs = sorted([...rs].filter(([k]) => !maybe.has(k)).map(([, n]) => n));
   const covered = trackerSince != null && trackerSince <= from;
   return { ok: covered && !onlyTracker.length && !onlyRs.length, covered, onlyTracker, onlyRs, both: rs.size - onlyRs.length, trackerCount: tr.size, trackerSince };
 }
@@ -284,12 +290,23 @@ const IDS = new Set([DRAW_ID, TEST_ID, COPY_ID]);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /** Wheel GIF of the draw, or null if it can't be made (then the draw is posted as plain text). */
-function wheelFile(left, winner) {
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+/** 18 Dec (UTC) → "18th of December". */
+function longDate(ms) {
+  const d = new Date(ms), n = d.getUTCDate();
+  const th = n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th';
+  return `${n}${th} of ${MONTHS[d.getUTCMonth()]}`;
+}
+const WHEEL_TITLE = 'Myriad Capping Raffle';
+/** Subtitle under the wheel title: "18th of December - 25th of December". */
+const wheelSubtitle = ({ from, to }, test = false) => `${test ? 'TEST · ' : ''}${longDate(from)} - ${longDate(to)}`;
+
+function wheelFile(left, winner, header = {}) {
   try {
     const { spinGif } = require('./wheel');
     const order = [...left];
     for (let k = order.length - 1; k > 0; k--) { const j = Math.floor(Math.random() * (k + 1)); [order[k], order[j]] = [order[j], order[k]]; }
-    const { buffer, spinMs } = spinGif(order, winner);
+    const { buffer, spinMs } = spinGif(order, winner, header);
     return { file: { attachment: buffer, name: 'raffle-wheel.gif' }, spinMs };
   } catch (e) { console.warn('⚠️ Cappers raffle: wheel GIF failed, posting text only:', e.message); return null; }
 }
@@ -486,7 +503,7 @@ function start({ client, sheet }) {
     const channel = s.channelId ? await client.channels.fetch(s.channelId).catch(() => null) : null;
     let posted = null;
     if (channel?.send) {
-      const wheel = pick.pool > 1 ? wheelFile(pick.left, pick.winner) : null;
+      const wheel = pick.pool > 1 ? wheelFile(pick.left, pick.winner, { title: WHEEL_TITLE, subtitle: wheelSubtitle(span, which === 'this') }) : null;
       if (wheel) {
         // Spin first, reveal the name in text once the wheel has stopped.
         posted = await channel.send({ content: `🎡 **${which === 'this' ? 'TEST spin (not counted)' : 'Spinning the raffle wheel'}**, ${label}… (${pick.pool} capper${pick.pool === 1 ? '' : 's'})`, files: [wheel.file], allowedMentions: NO_PINGS }).catch(e => { console.warn('⚠️ Cappers raffle: wheel post failed:', e.message); return null; });
@@ -546,5 +563,5 @@ function start({ client, sheet }) {
 
 module.exports = {
   parseRoster, fetchCappers, fetchPage, readState, readLastWeek, looksReset, step, weekEmbed, sorted, drawWinner,
-  weekRow, readCapSettings, copyPayload, parseResetGuess, fetchResetGuess, parseTrackerCap, reconcile, reconcileText, resetBefore, weekSpan, resetText, DEFAULT_RESET, start, command: command.toJSON(), CAP_TITLE
+  weekRow, readCapSettings, copyPayload, longDate, wheelSubtitle, parseResetGuess, fetchResetGuess, parseTrackerCap, reconcile, reconcileText, resetBefore, weekSpan, resetText, DEFAULT_RESET, start, command: command.toJSON(), CAP_TITLE
 };

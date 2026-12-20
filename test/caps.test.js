@@ -154,17 +154,42 @@ const page = (rows, p = 1, of = 1) => `<div role="row"><span role="columnheader"
   await test('citadel tracker: parse caps, ✅ only when both lists agree over a covered week', () => {
     assert.deepEqual(c.parseTrackerCap('<:ClanChat:1> Thanks **Blingbling 1** for capping in the Citadel on <t:1797730460:F>!'), { name: 'Blingbling 1', t: 1797730460000 });
     assert.equal(c.parseTrackerCap('<:ClanChat:1> Thanks **UKTTT** for visiting the Citadel on <t:1797733998:F>!'), null);
-    const wk = { from: 1000, to: 9000 };
-    const caps = [{ name: 'Blingbling_1', t: 2000 }, { name: 'tune o', t: 3000 }, { name: 'Late', t: 9500 }];
-    const ok = c.reconcile(['Blingbling 1', 'Tune O'], caps, wk, 500);
+    const H = 3600 * 1000, wk = { from: 100 * H, to: 268 * H };
+    const caps = [{ name: 'Blingbling_1', t: 120 * H }, { name: 'tune o', t: 130 * H }, { name: 'Late', t: 280 * H }];
+    const ok = c.reconcile(['Blingbling 1', 'Tune O'], caps, wk, 50 * H);
     assert.equal(ok.ok, true);
     assert.ok(c.reconcileText(ok).startsWith('✅'));
-    const bad = c.reconcile(['Tune O', 'Splonge'], caps, wk, 500);
+    const bad = c.reconcile(['Tune O', 'Splonge'], caps, wk, 50 * H);
     assert.deepEqual([bad.ok, bad.onlyTracker, bad.onlyRs], [false, ['Blingbling_1'], ['Splonge']]);
     assert.ok(c.reconcileText(bad).startsWith('⚠️'));
-    const early = c.reconcile(['Blingbling 1', 'Tune O'], caps, wk, 1500); // tracker began after the week did
+    const early = c.reconcile(['Blingbling 1', 'Tune O'], caps, wk, 110 * H); // tracker began after the week did
     assert.equal(early.ok, false);
     assert.ok(c.reconcileText(early).startsWith('ℹ️'));
+  });
+
+  await test('citadel tracker: caps just after the reset guess are no difference in either week (18 Dec case)', () => {
+    const reset = Date.parse('2026-12-18T21:57:00Z'), W = 7 * 24 * 3600 * 1000;
+    const caps = [['Eagleshot87', '2026-12-18T21:59Z'], ['98raddemons', '2026-12-18T22:11Z'], ['slickprodigy', '2026-12-18T22:24Z'], ['Tune O', '2026-12-19T17:00Z']]
+      .map(([name, t]) => ({ name, t: Date.parse(t) }));
+    // RSClanTrack put the three in the OLD week: no ⚠️ in the new week...
+    const now = c.reconcile(['Tune O'], caps, { from: reset, to: reset + W }, reset - W);
+    assert.deepEqual([now.ok, now.onlyTracker, now.onlyRs], [true, [], []]);
+    // ...and none in the old week either.
+    const old = c.reconcile(['Eagleshot87', '98raddemons', 'slickprodigy'], caps, { from: reset - W, to: reset }, reset - 2 * W);
+    assert.deepEqual([old.ok, old.onlyTracker, old.onlyRs], [true, [], []]);
+    // A real miss mid-week still shows.
+    assert.deepEqual(c.reconcile([], caps, { from: reset, to: reset + W }, reset - W).onlyTracker, ['Tune O']);
+  });
+
+  await test('wheel title: week dates in words', () => {
+    assert.equal(c.longDate(Date.parse('2026-12-18T21:57Z')), '18th of December');
+    assert.deepEqual([1, 2, 3, 11, 12, 13, 21, 22, 23, 31].map(d => c.longDate(Date.UTC(2026, 0, d)).split(' ')[0]),
+      ['1st', '2nd', '3rd', '11th', '12th', '13th', '21st', '22nd', '23rd', '31st']);
+    const span = { from: Date.parse('2026-12-18T21:57Z'), to: Date.parse('2026-12-25T21:57Z') };
+    assert.equal(c.wheelSubtitle(span), '18th of December - 25th of December');
+    assert.equal(c.wheelSubtitle(span, true), 'TEST · 18th of December - 25th of December');
+    const { buffer } = require('../wheel').spinGif(['a', 'b'], 'b', { title: c.WHEEL_TITLE || 'Myriad Capping Raffle', subtitle: c.wheelSubtitle(span) });
+    assert.equal(buffer.readUInt16LE(8), 474); // 400 wheel + 74 header
   });
 
   await test('last finished week survives a restart', () => {

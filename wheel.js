@@ -13,6 +13,7 @@ const SPIN_MS = 5200;      // how long the wheel turns
 const HOLD_MS = 60000;     // last frame stays this long (the GIF plays once)
 const COLORS = ['#e6194b', '#3cb44b', '#4363d8', '#f58231', '#911eb4', '#42d4f4', '#f032e6', '#bfef45', '#469990', '#9a6324', '#800000', '#000075'];
 
+const HEADER = 74;         // px above the wheel for the title + subtitle (only when a title is given)
 const ease = t => 1 - Math.pow(1 - t, 4); // fast start, long slow-down
 const clipName = (s, max) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 
@@ -72,14 +73,16 @@ function sliceAt(n, angle) {
  * GIF bytes of the wheel spinning and stopping on `winner`.
  * `names` order is shuffled by the caller if wanted; the winner must be in it.
  */
-function spinGif(names, winner, { rand = Math.random } = {}) {
+function spinGif(names, winner, { rand = Math.random, title = '', subtitle = '' } = {}) {
   const n = names.length;
   const w = names.indexOf(winner);
   if (!n || w < 0) throw new Error('winner must be one of the names');
   const wheel = drawWheel(names);
   const end = stopAngle(n, w, rand);
   const frames = Math.round((SPIN_MS / 1000) * FPS);
-  const out = createCanvas(SIZE, SIZE);
+  const top = title ? HEADER : 0;
+  const W = SIZE, H = SIZE + top;
+  const out = createCanvas(W, H);
   const g = out.getContext('2d');
   const gif = GIFEncoder();
   let palette = null;
@@ -87,7 +90,13 @@ function spinGif(names, winner, { rand = Math.random } = {}) {
   for (let f = 0; f <= frames; f++) {
     const last = f === frames;
     const angle = end * ease(f / frames);
-    g.fillStyle = '#313338'; g.fillRect(0, 0, SIZE, SIZE);
+    g.fillStyle = '#313338'; g.fillRect(0, 0, W, H);
+    if (top) {
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.font = 'bold 30px sans-serif'; g.fillStyle = '#ffd700'; g.fillText(clipName(title, 26), W / 2, 26);
+      if (subtitle) { g.font = '17px sans-serif'; g.fillStyle = '#dbdee1'; g.fillText(clipName(subtitle, 44), W / 2, 56); }
+    }
+    g.save(); g.translate(0, top);
     g.save(); g.translate(SIZE / 2, SIZE / 2); g.rotate(angle); g.drawImage(wheel, -SIZE / 2, -SIZE / 2); g.restore();
     // hub
     g.beginPath(); g.arc(SIZE / 2, SIZE / 2, 26, 0, Math.PI * 2); g.fillStyle = '#ffffff'; g.fill();
@@ -103,11 +112,12 @@ function spinGif(names, winner, { rand = Math.random } = {}) {
       g.fillRect(SIZE / 2 - tw / 2, SIZE / 2 - 30, tw, 60);
       g.fillStyle = '#ffd700'; g.fillText(label, SIZE / 2, SIZE / 2);
     }
-    const { data } = g.getImageData(0, 0, SIZE, SIZE);
+    g.restore();
+    const { data } = g.getImageData(0, 0, W, H);
     const fresh = !palette || last; // wheel colours never change, so one palette is enough (+ one for the name banner)
     if (fresh) palette = quantize(data, 64);
     const index = applyPalette(data, palette);
-    gif.writeFrame(index, SIZE, SIZE, { ...(fresh ? { palette } : {}), delay: last ? HOLD_MS : Math.round(1000 / FPS), repeat: -1 });
+    gif.writeFrame(index, W, H, { ...(fresh ? { palette } : {}), delay: last ? HOLD_MS : Math.round(1000 / FPS), repeat: -1 });
   }
   gif.finish();
   return { buffer: Buffer.from(gif.bytes()), spinMs: SPIN_MS };
