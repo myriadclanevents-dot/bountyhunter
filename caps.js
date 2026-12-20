@@ -140,13 +140,16 @@ function reconcile(names, caps, { from, to }, trackerSince, grace = RESET_GRACE_
 function reconcileText(r, { live = false } = {}) {
   if (!r) return '';
   const list = a => (a.length > 15 ? `${a.slice(0, 15).join(', ')} +${a.length - 15} more` : a.join(', '));
-  const diff = [r.onlyTracker.length ? `only in the tracker: ${list(r.onlyTracker)}` : '', r.onlyRs.length ? `only on RSClanTrack: ${list(r.onlyRs)}` : ''].filter(Boolean).join(' · ');
   if (!r.covered) {
     return `ℹ️ Citadel Tracker: can't fully check this week, it started ${r.trackerSince ? `<t:${Math.floor(r.trackerSince / 1000)}:f>` : 'after this week began'} (${r.both} of ${r.both + r.onlyRs.length} names are on both)` +
       (r.onlyTracker.length ? `; only in the tracker: ${list(r.onlyTracker)}` : '') + '.';
   }
   if (r.ok) return `✅ **Matches the Citadel Tracker** (${r.both} capper${r.both === 1 ? '' : 's'} on both).`;
-  return `⚠️ **${live ? 'Not matching the Citadel Tracker yet' : 'Differs from the Citadel Tracker'}**: ${diff}.` + (live ? ' *(both update with a delay)*' : '');
+  const off = r.onlyRs.length + r.onlyTracker.length;
+  const lines = [`⚠️ **Citadel Tracker check: ${r.both} match, ${off} differ${off === 1 ? 's' : ''}.**`];
+  if (r.onlyRs.length) lines.push(`• ${list(r.onlyRs)}: capped on RSClanTrack, but the Citadel Tracker posted no "capping" line for ${r.onlyRs.length === 1 ? 'them' : 'these'}. Still on the list.`);
+  if (r.onlyTracker.length) lines.push(`• ${list(r.onlyTracker)}: the Citadel Tracker says capped, but ${r.onlyTracker.length === 1 ? 'is' : 'are'} not on RSClanTrack${live ? ' yet *(it updates with a delay)*' : ''}. Not on the list.`);
+  return lines.join('\n');
 }
 
 /** Everyone the site shows as capped this week. Throws if the site can't be read. */
