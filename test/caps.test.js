@@ -125,6 +125,12 @@ const page = (rows, p = 1, of = 1) => `<div role="row"><span role="columnheader"
     assert.throws(() => w.spinGif(names, 'nobody'));
   });
 
+  await test('copy names: sorted, comma separated; a file when too long', () => {
+    assert.ok(c.copyPayload(['b', 'A']).content.includes('A, b'));
+    const big = c.copyPayload(Array.from({ length: 300 }, (_, i) => 'Player Name ' + i));
+    assert.equal(big.files.length, 1);
+  });
+
   await test('last finished week survives a restart', () => {
     const w = { start: T, end: T + 7 * DAY, names: ['A', 'B'], messageId: '9', winners: ['A'], partial: false };
     assert.deepEqual(c.readLastWeek(JSON.stringify(w)), w);

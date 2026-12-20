@@ -181,6 +181,9 @@ const {
 const NO_PINGS = { parse: [] };
 const EVERY_MS = 30 * 60 * 1000;
 const DRAW_ID = 'caps:draw';
+const TEST_ID = 'caps:test';   // test spin on this week so far: nothing is saved
+const COPY_ID = 'caps:copy';   // names, comma separated, for pasting elsewhere
+const IDS = new Set([DRAW_ID, TEST_ID, COPY_ID]);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /** Wheel GIF of the draw, or null if it can't be made (then the draw is posted as plain text). */
@@ -200,10 +203,23 @@ const command = new SlashCommandBuilder()
   .addSubcommand(c => c.setName('list').setDescription('Who capped this week (reads RSClanTrack now)'))
   .addSubcommand(c => c.setName('draw').setDescription('Draw a raffle winner (posted in the cappers log channel)')
     .addStringOption(o => o.setName('week').setDescription('Which week (default: the last finished week)')
-      .addChoices({ name: 'Last finished week', value: 'last' }, { name: 'This week so far', value: 'this' })));
+      .addChoices({ name: 'Last finished week', value: 'last' }, { name: 'This week so far (test, not counted)', value: 'this' })));
 
+const copyButton = () => new ButtonBuilder().setCustomId(COPY_ID).setLabel('Copy names').setEmoji('📋').setStyle(ButtonStyle.Secondary);
+/** Buttons on a finished week. */
 const drawRow = () => new ActionRowBuilder().addComponents(
-  new ButtonBuilder().setCustomId(DRAW_ID).setLabel('Draw winner').setEmoji('🎲').setStyle(ButtonStyle.Success));
+  new ButtonBuilder().setCustomId(DRAW_ID).setLabel('Draw winner').setEmoji('🎲').setStyle(ButtonStyle.Success), copyButton());
+/** Buttons on the live week. */
+const liveRow = () => new ActionRowBuilder().addComponents(
+  new ButtonBuilder().setCustomId(TEST_ID).setLabel('Test spin (not counted)').setEmoji('🎡').setStyle(ButtonStyle.Secondary), copyButton());
+
+/** Names for the Copy button: comma separated in a code block (Discord shows a copy icon), or a file if too long. */
+function copyPayload(names) {
+  const list = sorted(names).join(', ');
+  const head = `${names.length} name${names.length === 1 ? '' : 's'}, comma separated:`;
+  if (list.length <= 1800) return { content: `${head}\n\`\`\`\n${list}\n\`\`\`` };
+  return { content: `${head} (too long for a message, so it is in the file)`, files: [{ attachment: Buffer.from(list, 'utf8'), name: 'cappers.txt' }] };
+}
 
 const dateText = ms => `<t:${Math.floor(ms / 1000)}:D>`;
 
@@ -214,7 +230,8 @@ function start({ client, sheet }) {
   let failures = 0;
   const unsaved = new Map(); // weekId -> row the sheet hasn't taken yet (retried every run)
   let sheetWarned = false;
-  let savedOnce = false; // write this week's sheet row once after every start
+  let savedOnce = false;
+  let buttonsFixed = false; // write this week's sheet row once after every start
 
   /** Saves week rows in the Cappers tab; anything that fails is tried again next run. */
   async function saveRows(rows) {
@@ -279,9 +296,16 @@ function start({ client, sheet }) {
         console.log(`🏰 Citadel week finished: ${f.names.length} capped.`);
       }
 
+      // Once after a start: give the last finished week's message the current buttons.
+      if (!buttonsFixed && lastWeek?.messageId) {
+        buttonsFixed = true;
+        const m = await channel.messages.fetch(lastWeek.messageId).catch(() => null);
+        if (m) await m.edit({ components: [drawRow()] }).catch(() => {});
+      }
+
       state = res.state;
       let changed = res.changed;
-      const live = { embeds: [weekEmbed(state, { now: t, clanId: s.clanId })], allowedMentions: NO_PINGS };
+      const live = { embeds: [weekEmbed(state, { now: t, clanId: s.clanId })], components: [liveRow()], allowedMentions: NO_PINGS };
       const msg = state.messageId ? await channel.messages.fetch(state.messageId).catch(() => null) : null;
       if (msg) { await msg.edit(live).catch(err => console.error(`⚠️ Cappers log: edit failed: ${err.message}`)); await pin(msg, true); }
       else {
@@ -316,14 +340,14 @@ function start({ client, sheet }) {
     if (!pick) return i.editReply({ content: week.names.length ? 'Everyone on that list has already won a draw.' : 'Nobody capped that week, so there is nobody to draw.' });
     const n = winners.length + 1;
     const label = which === 'this' ? `this week so far (started ${dateText(week.start)})` : `week ${dateText(week.start)} → ${dateText(week.end)}`;
-    const text = `🎲 **Raffle draw${which === 'this' ? '' : ` #${n}`}**, ${label}\nWinner: **${pick.winner}** (picked at random from ${pick.pool} capper${pick.pool === 1 ? '' : 's'}${winners.length ? ', earlier winners left out' : ''}). Drawn by <@${i.user.id}>.`;
+    const text = `${which === 'this' ? '🧪 **TEST spin (not counted)**' : `🎲 **Raffle draw #${n}**`}, ${label}\n${which === 'this' ? 'Landed on' : 'Winner'}: **${pick.winner}** (picked at random from ${pick.pool} capper${pick.pool === 1 ? '' : 's'}${winners.length ? ', earlier winners left out' : ''}). Drawn by <@${i.user.id}>.`;
     const channel = s.channelId ? await client.channels.fetch(s.channelId).catch(() => null) : null;
     let posted = null;
     if (channel?.send) {
       const wheel = pick.pool > 1 ? wheelFile(pick.left, pick.winner) : null;
       if (wheel) {
         // Spin first, reveal the name in text once the wheel has stopped.
-        posted = await channel.send({ content: `🎡 **Spinning the raffle wheel**, ${label}… (${pick.pool} capper${pick.pool === 1 ? '' : 's'})`, files: [wheel.file], allowedMentions: NO_PINGS }).catch(e => { console.warn('⚠️ Cappers raffle: wheel post failed:', e.message); return null; });
+        posted = await channel.send({ content: `🎡 **${which === 'this' ? 'TEST spin (not counted)' : 'Spinning the raffle wheel'}**, ${label}… (${pick.pool} capper${pick.pool === 1 ? '' : 's'})`, files: [wheel.file], allowedMentions: NO_PINGS }).catch(e => { console.warn('⚠️ Cappers raffle: wheel post failed:', e.message); return null; });
         if (posted) { await sleep(wheel.spinMs + 800); await posted.edit({ content: text, allowedMentions: NO_PINGS }).catch(() => {}); }
       }
       if (!posted) posted = await channel.send({ content: text, allowedMentions: NO_PINGS }).catch(() => null);
@@ -339,13 +363,21 @@ function start({ client, sheet }) {
 
   /** Our slash command and button. Returns true if the interaction was ours. */
   async function handle(i) {
-    const mine = (i.isChatInputCommand() && i.commandName === 'caps') || (i.isButton() && i.customId === DRAW_ID);
+    const mine = (i.isChatInputCommand() && i.commandName === 'caps') || (i.isButton() && IDS.has(i.customId));
     if (!mine) return false;
     if (!isAdmin(i)) { await i.reply(ephemeral({ content: 'Only admins can use this.' })); return true; }
     await i.deferReply({ flags: MessageFlags.Ephemeral });
 
     if (i.isButton()) {
       loadSaved();
+      if (i.customId === COPY_ID) {
+        const week = state?.messageId === i.message.id ? state : lastWeek?.messageId === i.message.id ? lastWeek : null;
+        if (!week) { await i.editReply({ content: 'That is an older week; the bot only keeps this week and the last finished one. The names are in the message above.' }); return true; }
+        if (!week.names.length) { await i.editReply({ content: 'Nobody on that list yet.' }); return true; }
+        await i.editReply(copyPayload(week.names));
+        return true;
+      }
+      if (i.customId === TEST_ID) { await draw(i, 'this'); return true; }
       if (!lastWeek || lastWeek.messageId !== i.message.id) { await i.editReply({ content: 'This is an older week; the bot only keeps the last finished week. Its list is in the message above.' }); return true; }
       await draw(i, 'last');
       return true;
@@ -372,5 +404,5 @@ function start({ client, sheet }) {
 
 module.exports = {
   parseRoster, fetchCappers, fetchPage, readState, readLastWeek, looksReset, step, weekEmbed, sorted, drawWinner,
-  weekRow, readCapSettings, start, command: command.toJSON(), CAP_TITLE
+  weekRow, readCapSettings, copyPayload, start, command: command.toJSON(), CAP_TITLE
 };
