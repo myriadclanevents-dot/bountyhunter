@@ -170,7 +170,7 @@ function compareEmbed(week, rows, { now, reset = DEFAULT_RESET, trackerSince = n
     body = `${cut}… and more`;
   }
   const notes = [];
-  if (week.partial) notes.push(`*RSClanTrack tracking started mid-week (${ts(week.start)}).*`);
+  // No note for a partial week: RSClanTrack's "capped this week" covers the whole week anyway.
   if (trackerSince == null) notes.push('*Citadel Tracker channel could not be read.*');
   else if (trackerSince > span.from) notes.push(`*Citadel Tracker only read from ${ts(trackerSince)}.*`);
   if (!manualFound) notes.push('*No manual list for this week.*');
