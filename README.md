@@ -128,24 +128,24 @@ needs "Mention @everyone, @here and All Roles" in the board/awards channel.
 The bot needs the **Manage Roles** permission, and its own highest role must be above
 the Bounty Hunter role. The role message is never removed by the channel cleanup.
 
-## Citadel cappers log (separate feature, `caps.js`)
+## Citadel cappers raffle (separate feature, `caps.js`)
 
-Not part of Bounty Hunter: it only shares the bot login and the Settings tab.
-Every 30 minutes the bot reads the clan roster on RSClanTrack (the public "Capped" column)
-and keeps **one live message per citadel week** in an admin channel, listing everyone who capped
-(alphabetical, numbered — ready for the weekly raffle).
+Entries are **manual** (since 23 Dec 2026; RSClanTrack and the Citadel Tracker bot are no longer used to count anyone).
 
-- The week ends by itself: when most of the week's cappers turn back to "No" on RSClanTrack
-  (two reads in a row), the message becomes **Final** and a new one starts. No reset time to set.
-- Nobody is removed during the week (someone who capped and then left the clan stays on the list).
-- RSClanTrack refreshes the clan about once an hour, so a cap shows up within ~1.5 hours.
-- The very first week is marked "partial": the bot can't see caps from before it started.
+- Players post their entry in the cappers channel (`Cap_Log_Channel_ID`).
+- An admin (anyone in the Approvers tab, or with *Manage Server*) gives it a 👍 (any skin tone): from then on it counts.
+  Removing the 👍 (or deleting the message) takes it off again.
+- One entry per person per week, listed under the poster's **server nickname**.
+- An entry counts for the week it was **posted** in. Weeks run reset → reset; the reset time is
+  RSClanTrack's guess (read from the clan page every 6 hours, default Fri 21:57 UTC).
+- A 👍 given up to 3 days after the reset on an entry from last week still counts for last week.
+- The bot re-reads the channel a few seconds after any 👍 change, and every 10 minutes.
 
 **Pinned:** this week's live message and last week's Final (with the draw button). When a week ends,
 the week before that is unpinned. The bot needs the *Pin Messages* (or *Manage Messages*) permission in that channel.
 
 **Sheet record (Cappers tab):** one row per week: Status (live → final), start, end, how many, all names,
-raffle winners. The live row updates whenever someone new caps; at the reset it becomes `final` and
+raffle winners. The live row updates whenever an entry is approved; at the reset it becomes `final` and
 stays as a fixed record. The tab is created automatically (needs the new `gas/Code.gs` deployed).
 
 **Raffle:** the Final message has a **🎲 Draw winner** button (admins only). Each click draws one
@@ -153,12 +153,12 @@ winner at random and posts it in the channel; earlier winners of that week are l
 click again for a 2nd / 3rd prize.
 
 **Admin command `/caps`** (needs Manage Server):
-- `/caps list` — reads RSClanTrack right now and shows this week's list (only you see it).
+- `/caps list` — re-reads the channel now and shows this week's list (only you see it).
 - `/caps draw` — same as the button (last finished week); `week: This week so far` draws from the running week.
 
 | Setting | Value |
 |---|---|
-| `Cap_Log_Channel_ID` | Admin channel ID (right-click the channel → Copy Channel ID). **Empty = feature OFF.** |
-| `Cap_RSClanTrack_Clan_ID` | The number in the RSClanTrack clan URL. Optional, default `3313` (Myriad). |
+| `Cap_Log_Channel_ID` | The cappers channel: entries AND the bot's list / wheel / winners (right-click the channel → Copy Channel ID). **Empty = feature OFF.** |
+| `Cap_RSClanTrack_Clan_ID` | The number in the RSClanTrack clan URL, only used to read the weekly reset time. Optional, default `3313` (Myriad). |
 | `Cap_Week_State` | Written by the bot (this week's list). Don't edit; delete the value to start fresh. |
 | `Cap_Last_Week` | Written by the bot (last finished week + its raffle winners). Don't edit. |

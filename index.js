@@ -131,7 +131,7 @@ const commands = [
   new SlashCommandBuilder().setName('bhhelp').setDescription('How Bounty Hunter works and all its commands')
 ].map(c => c.toJSON());
 const goalCommand = wb.command.toJSON(); // only registered while Whiteboard_Enabled = TRUE
-// Separate feature: weekly citadel cappers log + raffle (caps.js). Shares only the bot login and the Settings tab.
+// Separate feature: weekly citadel cappers raffle, manual entries + admin 👍 (caps.js). Shares only the bot login, isAdmin and the Settings tab.
 const capsCommand = require('./caps').command;
 let capsFeature = null; // set on start
 
@@ -1613,7 +1613,7 @@ client.once(Events.ClientReady, async () => {
   wb.refreshBoard();
   console.log(`🎯 Goal whiteboard: ${!wb.enabled() ? 'OFF (Settings: Whiteboard_Enabled is not TRUE)' : sheet.goalsReady() ? `${sheet.getGoals().filter(g => g.status === 'active').length} active goals` : 'OFF (the sheet runs an Apps Script without the Goals tab)'}.`);
   setInterval(tick, 60 * 1000);
-  capsFeature = require('./caps').start({ client, sheet });
+  capsFeature = require('./caps').start({ client, sheet, isAdmin });
   tick();
   setInterval(() => ensureCommands({ quiet: true }), 5 * 60 * 1000);
   setInterval(async () => { if (await sheet.refreshConfig()) { await ensureGuide(); await ensureRoleReaction(); await refreshBoards(); wb.refreshBoard(); } }, 5 * 60 * 1000);

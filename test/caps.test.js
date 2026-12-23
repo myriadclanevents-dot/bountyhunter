@@ -8,98 +8,53 @@ const test = async (name, fn) => {
 const DAY = 24 * 3600 * 1000;
 const T = Date.UTC(2026, 11, 12, 22);
 
-const row = (name, yes) => `<div role="row" class="v3-clan-row"><div role="cell"><h3><a href="/players/1/profile" class="x">${name}</a></h3></div>
-  <div role="cell"><span class="a"><span class="dot"></span> ${yes ? 'Yes' : 'No'}</span></div></div>`;
-const page = (rows, p = 1, of = 1) => `<div role="row"><span role="columnheader">Member</span></div>${rows.join('')}
-  <div>Page <span>${p}</span> of <span>${of}</span></div>`;
-
 (async () => {
-  await test('parse: names, Yes/No, html entities, page count', () => {
-    const r = c.parseRoster(page([row('Chubz5', true), row('S B A', true), row('Tom &amp; Jerry', false)], 1, 9));
-    assert.deepEqual(r.rows, [{ name: 'Chubz5', capped: true }, { name: 'S B A', capped: true }, { name: 'Tom & Jerry', capped: false }]);
-    assert.equal(r.pages, 9);
-    assert.deepEqual(c.parseRoster('<html>nothing</html>').rows, []);
-  });
-
-  await test('fetch: stops at the first page with a "No", and throws on an empty first page', async () => {
-    const pages = { 1: page([row('A', true), row('B', true)], 1, 3), 2: page([row('C', true), row('D', false)], 2, 3), 3: page([row('E', false)], 3, 3) };
-    const asked = [];
-    const names = await c.fetchCappers('3313', async (_, p) => { asked.push(p); return c.parseRoster(pages[p]); });
-    assert.deepEqual(names, ['A', 'B', 'C']);
-    assert.deepEqual(asked, [1, 2]);
-    await assert.rejects(c.fetchCappers('3313', async () => ({ rows: [], pages: 1 })));
-  });
-
-  await test('first read starts a partial week', () => {
-    const r = c.step(null, ['A', 'B'], T);
-    assert.equal(r.state.partial, true);
-    assert.deepEqual(r.state.names, ['A', 'B']);
-    assert.equal(r.finished, null);
-  });
-
-  await test('new cappers are added; nobody is ever removed (leaving the clan is not a reset)', () => {
-    let s = c.step(null, ['A', 'B', 'C', 'D'], T).state;
-    let r = c.step(s, ['a', 'B', 'C', 'D', 'E'], T + 3600e3); // same name in other case = same person
-    assert.deepEqual(r.state.names, ['A', 'B', 'C', 'D', 'E']);
-    assert.equal(r.changed, true);
-    r = c.step(r.state, ['B', 'C', 'D', 'E'], T + 7200e3); // A left the clan
-    assert.deepEqual(r.state.names, ['A', 'B', 'C', 'D', 'E']);
-    assert.equal(r.changed, false);
-    assert.equal(r.finished, null);
-  });
-
-  await test('reset needs two reads in a row; names seen in between go to the new week', () => {
-    const s0 = { start: T, names: ['A', 'B', 'C', 'D'], messageId: 'm1', partial: false, pending: null };
-    const r1 = c.step(s0, ['X'], T + 6 * DAY);
-    assert.equal(r1.finished, null);
-    assert.deepEqual(r1.state.pending, ['X']);
-    const r2 = c.step(r1.state, ['Y'], T + 6 * DAY + 1800e3);
-    assert.deepEqual(r2.finished.names, ['A', 'B', 'C', 'D']);
-    assert.equal(r2.finished.messageId, 'm1');
-    assert.deepEqual(r2.state.names, ['X', 'Y']);
-    assert.equal(r2.state.messageId, '');
-    assert.equal(r2.state.partial, false);
-  });
-
-  await test('a one-off glitch (everyone "No" once) does not end the week', () => {
-    const s0 = { start: T, names: ['A', 'B', 'C'], messageId: 'm1', partial: false, pending: null };
-    const r1 = c.step(s0, [], T + DAY);
-    assert.deepEqual(r1.state.pending, []);
-    const r2 = c.step(r1.state, ['A', 'B', 'C', 'D'], T + DAY + 1800e3);
-    assert.equal(r2.finished, null);
-    assert.deepEqual(r2.state.names, ['A', 'B', 'C', 'D']);
-    assert.equal(r2.state.pending, null);
-  });
-
-  await test('tiny weeks (1-2 cappers) only reset after 5 days', () => {
-    assert.equal(c.looksReset(['A'], [], T, T + DAY), false);
-    assert.equal(c.looksReset(['A'], [], T, T + 5 * DAY), true);
-    assert.equal(c.looksReset([], [], T, T + 9 * DAY), false);
-  });
-
-  await test('state survives a restart (Settings JSON)', () => {
-    const s = { start: T, names: ['A'], messageId: '123', partial: true, pending: null };
+  await test('state survives a restart (Settings JSON); old RSClanTrack state is dropped', () => {
+    const s = { v: 2, start: T, names: ['A'], messageId: '123', partial: false };
     assert.deepEqual(c.readState(JSON.stringify(s)), s);
+    assert.equal(c.readState(JSON.stringify({ start: T, names: ['A'], messageId: '1', partial: true, pending: null })), null);
     assert.equal(c.readState(''), null);
     assert.equal(c.readState('not json'), null);
   });
 
-  await test('embed: sorted numbered list, final vs live, partial note, long lists cut', () => {
-    const live = c.weekEmbed({ start: T, names: ['b', 'A'], partial: true }, { now: T, clanId: '3313' });
+  await test('entries: 👍 in any skin tone, one per person (first entry), not custom emoji', () => {
+    assert.equal(c.isEntryEmoji({ name: '👍' }), true);
+    assert.equal(c.isEntryEmoji({ name: '👍🏽' }), true);
+    assert.equal(c.isEntryEmoji({ name: '✅' }), false);
+    assert.equal(c.isEntryEmoji({ name: 'thumbsup', id: '123' }), false);
+    assert.deepEqual(c.entryNames([{ userId: '2', name: 'Bob', t: 5 }, { userId: '1', name: 'Ann', t: 1 }, { userId: '2', name: 'Bob', t: 9 }]), ['Ann', 'Bob']);
+  });
+
+  await test('weeks: reset → reset; a moved guess relabels, a passed reset finishes the week', () => {
+    const g = { day: 5, hour: 21, minute: 57, guessed: true };
+    const reset = Date.parse('2026-12-18T21:57:00Z');
+    assert.deepEqual(c.weekPlan(null, Date.parse('2026-12-23T12:00Z'), g), { start: reset, finish: null });
+    const st = { v: 2, start: reset, names: [], messageId: '' };
+    assert.deepEqual(c.weekPlan(st, Date.parse('2026-12-25T21:56Z'), g), { start: reset, finish: null });
+    assert.deepEqual(c.weekPlan(st, Date.parse('2026-12-25T21:58Z'), g), { start: reset + 7 * DAY, finish: { end: reset + 7 * DAY } });
+    const later = { ...g, hour: 23, minute: 0 };
+    assert.deepEqual(c.weekPlan(st, Date.parse('2026-12-23T12:00Z'), later), { start: Date.parse('2026-12-18T23:00Z'), finish: null });
+    // bot down for 3 weeks: the saved week still ends one week after it began
+    assert.deepEqual(c.weekPlan(st, Date.parse('2027-01-10T12:00Z'), g).finish, { end: reset + 7 * DAY });
+  });
+
+  await test('embed: sorted numbered list, final vs live, how to enter, partial note, long lists cut', () => {
+    const live = c.weekEmbed({ start: T, names: ['b', 'A'], partial: true });
     assert.ok(live.title.startsWith(c.CAP_TITLE));
-    assert.match(live.description, /2 capped so far/);
+    assert.match(live.description, /2 entries so far/);
+    assert.match(live.description, /admin gives it 👍/);
     assert.match(live.description, /1\. A\n2\. b/);
     assert.match(live.description, /middle of this week/);
-    const fin = c.weekEmbed({ start: T, end: T + 7 * DAY, names: ['A'], partial: false }, { now: T, clanId: '3313' });
+    const fin = c.weekEmbed({ start: T, end: T + 7 * DAY, names: ['A'], partial: false });
     assert.match(fin.title, /final/);
+    assert.match(fin.description, /Final: 1 entry\./);
     const many = Array.from({ length: 450 }, (_, i) => `Player number ${i}`);
-    assert.ok(c.weekEmbed({ start: T, names: many }, { now: T, clanId: '1' }).description.length < 4096);
+    assert.ok(c.weekEmbed({ start: T, names: many }).description.length < 4096);
   });
 
   await test('settings: off without a channel, clan 3313 by default', () => {
-    assert.deepEqual(c.readCapSettings({}), { channelId: '', clanId: '3313', trackerChannelId: '1258202167655796826' });
-    assert.equal(c.readCapSettings({ Cap_Tracker_Channel_ID: 'off' }).trackerChannelId, '');
-    assert.deepEqual(c.readCapSettings({ Cap_Log_Channel_ID: '<#123456789012>', Cap_RSClanTrack_Clan_ID: '42' }), { channelId: '123456789012', clanId: '42', trackerChannelId: '1258202167655796826' });
+    assert.deepEqual(c.readCapSettings({}), { channelId: '', clanId: '3313' });
+    assert.deepEqual(c.readCapSettings({ Cap_Log_Channel_ID: '<#1585361566520311950>', Cap_RSClanTrack_Clan_ID: '42' }), { channelId: '1585361566520311950', clanId: '42' });
   });
 
   await test('draw: random pick, earlier winners left out, null when nobody is left', () => {
@@ -149,36 +104,6 @@ const page = (rows, p = 1, of = 1) => `<div role="row"><span role="columnheader"
     const off = c.weekSpan({ start: Date.parse('2026-12-21T10:00:00Z'), partial: false }, g);
     assert.equal(iso(off.from), '2026-12-21T10:00:00.000Z');
     assert.equal(c.resetBefore(Date.parse('2026-12-18T21:57:00Z'), g), Date.parse('2026-12-18T21:57:00Z'));
-  });
-
-  await test('citadel tracker: parse caps, ✅ only when both lists agree over a covered week', () => {
-    assert.deepEqual(c.parseTrackerCap('<:ClanChat:1> Thanks **Blingbling 1** for capping in the Citadel on <t:1797730460:F>!'), { name: 'Blingbling 1', t: 1797730460000 });
-    assert.equal(c.parseTrackerCap('<:ClanChat:1> Thanks **UKTTT** for visiting the Citadel on <t:1797733998:F>!'), null);
-    const H = 3600 * 1000, wk = { from: 100 * H, to: 268 * H };
-    const caps = [{ name: 'Blingbling_1', t: 120 * H }, { name: 'tune o', t: 130 * H }, { name: 'Late', t: 280 * H }];
-    const ok = c.reconcile(['Blingbling 1', 'Tune O'], caps, wk, 50 * H);
-    assert.equal(ok.ok, true);
-    assert.ok(c.reconcileText(ok).startsWith('✅'));
-    const bad = c.reconcile(['Tune O', 'Splonge'], caps, wk, 50 * H);
-    assert.deepEqual([bad.ok, bad.onlyTracker, bad.onlyRs], [false, ['Blingbling_1'], ['Splonge']]);
-    assert.ok(c.reconcileText(bad).startsWith('⚠️'));
-    const early = c.reconcile(['Blingbling 1', 'Tune O'], caps, wk, 110 * H); // tracker began after the week did
-    assert.equal(early.ok, false);
-    assert.ok(c.reconcileText(early).startsWith('ℹ️'));
-  });
-
-  await test('citadel tracker: caps just after the reset guess are no difference in either week (18 Dec case)', () => {
-    const reset = Date.parse('2026-12-18T21:57:00Z'), W = 7 * 24 * 3600 * 1000;
-    const caps = [['Eagleshot87', '2026-12-18T21:59Z'], ['98raddemons', '2026-12-18T22:11Z'], ['slickprodigy', '2026-12-18T22:24Z'], ['Tune O', '2026-12-19T17:00Z']]
-      .map(([name, t]) => ({ name, t: Date.parse(t) }));
-    // RSClanTrack put the three in the OLD week: no ⚠️ in the new week...
-    const now = c.reconcile(['Tune O'], caps, { from: reset, to: reset + W }, reset - W);
-    assert.deepEqual([now.ok, now.onlyTracker, now.onlyRs], [true, [], []]);
-    // ...and none in the old week either.
-    const old = c.reconcile(['Eagleshot87', '98raddemons', 'slickprodigy'], caps, { from: reset - W, to: reset }, reset - 2 * W);
-    assert.deepEqual([old.ok, old.onlyTracker, old.onlyRs], [true, [], []]);
-    // A real miss mid-week still shows.
-    assert.deepEqual(c.reconcile([], caps, { from: reset, to: reset + W }, reset - W).onlyTracker, ['Tune O']);
   });
 
   await test('wheel title: week dates in words', () => {
