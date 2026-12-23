@@ -141,6 +141,12 @@ Entries are **manual** (since 23 Dec 2026; RSClanTrack and the Citadel Tracker b
 - A 👍 given up to 3 days after the reset on an entry from last week still counts for last week.
 - The bot re-reads the channel a few seconds after any 👍 change, and every 10 minutes.
 
+**Automatic comparison log (`caps-auto.js`, not used for the raffle):** every 30 minutes the bot also
+reads RSClanTrack's roster and the Citadel Tracker bot, and keeps one message per week in
+`Cap_Auto_Channel_ID` (default the old admin channel `1582649847310327930`, `off` = disabled) listing every
+name with `R` (RSClanTrack) / `T` (Citadel Tracker) / `M` (manual 👍) marks, to see which automatic
+source is reliable enough to replace manual entries later. State: `Cap_Auto_Week_State`, `Cap_Auto_Last_Week` (bot-written).
+
 **Pinned:** this week's live message and last week's Final (with the draw button). When a week ends,
 the week before that is unpinned. The bot needs the *Pin Messages* (or *Manage Messages*) permission in that channel.
 

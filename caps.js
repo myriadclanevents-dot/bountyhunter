@@ -489,7 +489,7 @@ function start({ client, sheet, isAdmin }) {
   console.log(`🏰 Cappers log: ${s.channelId ? `ON (manual entries + 👍 in channel ${s.channelId}, reset time from RSClanTrack clan ${s.clanId})` : 'OFF (Settings: Cap_Log_Channel_ID is empty)'}.`);
   setTimeout(run, 30 * 1000);
   setInterval(run, EVERY_MS);
-  return { run, handle };
+  return { run, handle, weeks: () => ({ state, lastWeek }) };
 }
 
 module.exports = {
