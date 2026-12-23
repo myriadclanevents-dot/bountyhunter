@@ -94,6 +94,14 @@ function entryNames(entries) {
   return [...entries].sort((a, b) => a.t - b.t).filter(e => !seen.has(e.userId) && seen.add(e.userId)).map(e => e.name);
 }
 
+/** A screenshot on the entry: an image attachment, or an image link Discord shows as a picture. */
+const IMAGE_FILE = /\.(png|jpe?g|gif|webp|bmp|heic)(\?|$)/i;
+function hasScreenshot(m) {
+  for (const a of m?.attachments?.values?.() || []) if (String(a.contentType || '').startsWith('image/') || IMAGE_FILE.test(a.name || a.url || '')) return true;
+  return (m?.embeds || []).some(e => e.image?.url || (e.data?.type === 'image') || e.thumbnail?.url && /^(image|gifv)$/.test(e.data?.type || ''));
+}
+const NO_SHOT_EMOJI = '📷';
+
 const key = n => String(n).toLowerCase().replace(/[\s_-]+/g, ' ').trim();
 const sorted = names => [...names].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
 const sameNames = (a, b) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
@@ -125,7 +133,7 @@ function weekEmbed({ start, end = null, names, partial }, { reset = DEFAULT_RESE
   const header = end
     ? `**Final: ${count}.** Week ${ts(span.from)} → ${ts(span.to)}.`
     : `**${count} so far.** Week started ${ts(span.from)}, next reset about ${ts(span.to)} (${ts(span.to, 'R')}).\n` +
-      'Capped this week? Post your entry in this channel. It counts once an admin gives it 👍.';
+      'Capped this week? Post a **screenshot** of your cap in this channel. It counts once an admin gives it 👍 (a post without a screenshot gets 📷 and does not count).';
   const note = partial ? `\n*The bot started tracking in the middle of this week (${ts(start)}): anyone who capped before then may be missing.*` : '';
   return {
     title: `${CAP_TITLE}${end ? ' (final)' : ' (this week)'}`,
@@ -317,7 +325,10 @@ function start({ client, sheet, isAdmin }) {
           const users = await r.users.fetch({ limit: 100 }).catch(() => null);
           let ok = false;
           for (const u of users?.values() || []) if (!u.bot && await admin(u.id)) { ok = true; break; }
-          if (ok) { entries.push({ userId: m.author.id, name: await nameOf(m.author), t: m.createdTimestamp }); break; }
+          if (!ok) continue;
+          if (hasScreenshot(m)) entries.push({ userId: m.author.id, name: await nameOf(m.author), t: m.createdTimestamp });
+          else if (!m.reactions.cache.get(NO_SHOT_EMOJI)?.me) await m.react(NO_SHOT_EMOJI).catch(() => {}); // 👍 but no screenshot: doesn't count
+          break;
         }
       }
       after = [...batch.keys()].reduce((a, b) => (BigInt(b) > BigInt(a) ? b : a));
@@ -493,6 +504,6 @@ function start({ client, sheet, isAdmin }) {
 }
 
 module.exports = {
-  readState, readLastWeek, weekPlan, weekEmbed, sorted, drawWinner, isEntryEmoji, entryNames,
+  readState, readLastWeek, weekPlan, hasScreenshot, weekEmbed, sorted, drawWinner, isEntryEmoji, entryNames,
   weekRow, readCapSettings, copyPayload, longDate, wheelSubtitle, WHEEL_TITLE, parseResetGuess, fetchResetGuess, resetBefore, weekSpan, resetText, DEFAULT_RESET, start, command: command.toJSON(), CAP_TITLE
 };

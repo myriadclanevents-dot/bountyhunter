@@ -25,6 +25,16 @@ const T = Date.UTC(2026, 11, 12, 22);
     assert.deepEqual(c.entryNames([{ userId: '2', name: 'Bob', t: 5 }, { userId: '1', name: 'Ann', t: 1 }, { userId: '2', name: 'Bob', t: 9 }]), ['Ann', 'Bob']);
   });
 
+  await test('screenshot needed: image attachment or image link, not plain text', () => {
+    const msg = (atts = [], embeds = []) => ({ attachments: new Map(atts.map((x, i) => [String(i), x])), embeds });
+    assert.equal(c.hasScreenshot(msg([{ contentType: 'image/png', name: 'cap.png' }])), true);
+    assert.equal(c.hasScreenshot(msg([{ contentType: null, name: 'Screenshot 2026.JPG' }])), true);
+    assert.equal(c.hasScreenshot(msg([{ contentType: 'text/plain', name: 'notes.txt' }])), false);
+    assert.equal(c.hasScreenshot(msg([], [{ data: { type: 'image' }, thumbnail: { url: 'https://i.imgur.com/x.png' } }])), true);
+    assert.equal(c.hasScreenshot(msg([], [{ data: { type: 'link' }, thumbnail: { url: 'https://site/x.png' } }])), false);
+    assert.equal(c.hasScreenshot(msg()), false);
+  });
+
   await test('weeks: reset → reset; a moved guess relabels, a passed reset finishes the week', () => {
     const g = { day: 5, hour: 21, minute: 57, guessed: true };
     const reset = Date.parse('2026-12-18T21:57:00Z');

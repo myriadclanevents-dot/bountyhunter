@@ -132,7 +132,7 @@ the Bounty Hunter role. The role message is never removed by the channel cleanup
 
 Entries are **manual** (since 23 Dec 2026; RSClanTrack and the Citadel Tracker bot are no longer used to count anyone).
 
-- Players post their entry in the cappers channel (`Cap_Log_Channel_ID`).
+- Players post a **screenshot** of their cap in the cappers channel (`Cap_Log_Channel_ID`). A post without an image does not count, even with a 👍: the bot reacts 📷 on it (needs *Add Reactions*).
 - An admin (anyone in the Approvers tab, or with *Manage Server*) gives it a 👍 (any skin tone): from then on it counts.
   Removing the 👍 (or deleting the message) takes it off again.
 - One entry per person per week, listed under the poster's **server nickname**.
