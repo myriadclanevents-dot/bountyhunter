@@ -59,13 +59,22 @@ const page = (rows, p = 1, of = 1) => `<div role="row"><span role="columnheader"
     const old = a.compareSources({ rs: ['Eagleshot87'], caps, manual: null }, { from: reset - W, to: reset });
     assert.deepEqual(old.map(r => [r.name, r.t, r.m]), [['Eagleshot87', 'near', null]]);
     const embed = a.compareEmbed({ start: reset - W, end: reset, names: ['Eagleshot87'], partial: false }, old, { now: reset, trackerSince: reset - 2 * W, manualFound: false });
-    assert.match(embed.description, /R✅ T〰️ M➖  Eagleshot87/);
+    assert.match(embed.description, /R✅ T〰️ A➖ M➖  Eagleshot87/);
     assert.match(embed.description, /No manual list/);
     assert.ok(embed.title.startsWith(a.AUTO_TITLE));
   });
 
+  await test('compare: Adventurer\'s Log column, unreadable logs are ➖ and do not break agreement', () => {
+    const wk = { from: 100 * H, to: 268 * H };
+    const adv = { caps: [{ name: 'Only Log', t: 150 * H }, { name: 'Both', t: 150 * H }, { name: 'Edge', t: 99 * H }], noCap: n => (n === 'Hidden' ? null : false) };
+    const rows = a.compareSources({ rs: ['Both', 'Hidden', 'Missed'], caps: ['Both', 'Hidden', 'Missed'].map(name => ({ name, t: 150 * H })), manual: null, adv }, wk);
+    assert.deepEqual(rows.map(r => [r.name, r.a]), [['Both', true], ['Hidden', null], ['Missed', false], ['Only Log', true]]);
+    assert.deepEqual([a.compareSummary(rows).a, a.compareSummary(rows).agree], [2, 2]);
+    assert.equal(a.readAutoSettings({ Cap_Adventurers_Log: 'off' }).advLog, false);
+  });
+
   await test('settings: old admin channel by default, off disables', () => {
-    assert.deepEqual(a.readAutoSettings({}), { channelId: '1582649847310327930', clanId: '3313', trackerChannelId: '1258202167655796826' });
+    assert.deepEqual(a.readAutoSettings({}), { channelId: '1582649847310327930', clanId: '3313', trackerChannelId: '1258202167655796826', advLog: true, clanName: 'Myriad' });
     assert.equal(a.readAutoSettings({ Cap_Auto_Channel_ID: 'off' }).channelId, '');
   });
 

@@ -3,13 +3,14 @@
 // Every 30 minutes it reads RSClanTrack's clan roster ("Capped" column) and the Citadel
 // Tracker bot's log channel, and keeps one live message per week in Cap_Auto_Channel_ID
 // with every name and which source has it:
-//   R = RSClanTrack roster · T = Citadel Tracker bot · M = manual entry with an admin 👍
+//   R = RSClanTrack roster · T = Citadel Tracker bot · A = Adventurer's Log (caps-adv.js) · M = manual entry with an admin 👍
 // After a few weeks this shows which automatic source (if any) can replace manual entries.
 //
 // The week ends when most of RSClanTrack's cappers turn back to "No" on two reads in a row
 // (same as the old log). State: Settings Cap_Auto_Week_State / Cap_Auto_Last_Week.
 
 const { parseResetGuess, fetchResetGuess, resetBefore, weekSpan, resetText, DEFAULT_RESET, readLastWeek, sorted } = require('./caps');
+const { createReader, startReader } = require('./caps-adv');
 
 const SITE = 'https://rsclantrack.com';
 const MAX_PAGES = 12;
@@ -123,25 +124,37 @@ function parseTrackerCap(content) {
 const RESET_GRACE_MS = 3 * 3600 * 1000;
 
 /**
- * Every name from the three sources for one week, and which source has it.
+ * Every name from the four sources for one week, and which source has it.
  * rows: [{ name, r, t, m }] with r/m true|false (m null = no manual list for this week),
- * t true | false | 'near' (tracker cap only within RESET_GRACE_MS of a reset, so either week).
+ * t true | false | 'near' (tracker cap only within RESET_GRACE_MS of a reset, so either week),
+ * a (Adventurer's Log) like t, or null = that player's log could not be read.
+ * adv: { caps: [{ name, t }], noCap(name) → false | null }, or null = source off.
  */
-function compareSources({ rs, caps, manual }, { from, to }, grace = RESET_GRACE_MS) {
+function compareSources({ rs, caps, manual, adv = null }, { from, to }, grace = RESET_GRACE_MS) {
   const near = t => Math.abs(t - from) < grace || Math.abs(t - to) < grace;
   const rows = new Map();
-  const row = name => { const k = key(name); if (!rows.has(k)) rows.set(k, { name, r: false, t: false, m: manual ? false : null }); return rows.get(k); };
+  const row = name => { const k = key(name); if (!rows.has(k)) rows.set(k, { name, r: false, t: false, a: null, m: manual ? false : null }); return rows.get(k); };
   for (const n of rs) row(n).r = true;
   for (const n of manual || []) row(n).m = true;
-  for (const c of caps) {
-    const inWeek = c.t >= from && c.t < to;
-    const maybe = c.t >= from - grace && c.t < to + grace;
-    if (!maybe) continue;
-    const t = inWeek && !near(c.t) ? true : 'near';
-    if (t !== true && !rows.has(key(c.name))) continue; // a boundary cap nobody else has here: belongs to the other week
-    const r = row(c.name);
-    if (r.t !== true) r.t = t;
-  }
+  const addTimed = (list, field) => {
+    for (const c of list) {
+      const inWeek = c.t >= from && c.t < to;
+      const maybe = c.t >= from - grace && c.t < to + grace;
+      if (!maybe) continue;
+      const v = inWeek && !near(c.t) ? true : 'near';
+      if (v !== true && !rows.has(key(c.name))) continue; // a boundary cap nobody else has here: belongs to the other week
+      const x = row(c.name);
+      if (x[field] !== true) x[field] = v;
+    }
+  };
+  // Sure caps first, so a boundary cap in one list still finds a name only the other list has.
+  const sure = c => c.t >= from && c.t < to && !near(c.t);
+  const advCaps = adv ? adv.caps : [];
+  addTimed(caps.filter(sure), 't');
+  addTimed(advCaps.filter(sure), 'a');
+  addTimed(caps.filter(c => !sure(c)), 't');
+  addTimed(advCaps.filter(c => !sure(c)), 'a');
+  if (adv) for (const x of rows.values()) if (x.a === null) x.a = adv.noCap(x.name);
   return sorted([...rows.values()].map(x => x.name)).map(n => rows.get(key(n)));
 }
 
@@ -150,8 +163,8 @@ function compareSummary(rows) {
   const n = f => rows.filter(f).length;
   const hasManual = rows.some(x => x.m !== null) || rows.length === 0;
   return {
-    r: n(x => x.r), t: n(x => x.t === true), m: n(x => x.m === true), total: rows.length,
-    agree: n(x => x.r && x.t !== false && (x.m === null || x.m)),
+    r: n(x => x.r), t: n(x => x.t === true), a: n(x => x.a === true), m: n(x => x.m === true), total: rows.length,
+    agree: n(x => x.r && x.t !== false && x.a !== false && (x.m === null || x.m)),
     hasManual
   };
 }
@@ -159,11 +172,11 @@ function compareSummary(rows) {
 const mark = v => (v === 'near' ? '〰️' : v === null ? '➖' : v ? '✅' : '❌');
 
 const AUTO_TITLE = '🤖 Citadel cappers · source check';
-function compareEmbed(week, rows, { now, reset = DEFAULT_RESET, trackerSince = null, manualFound = true }) {
+function compareEmbed(week, rows, { now, reset = DEFAULT_RESET, trackerSince = null, manualFound = true, advStats = null }) {
   const span = weekSpan(week, reset);
   const ts = (ms, f = 'f') => `<t:${Math.floor(ms / 1000)}:${f}>`;
   const sum = compareSummary(rows);
-  let body = rows.length ? rows.map(x => `R${mark(x.r)} T${mark(x.t)} M${mark(x.m)}  ${x.name}`).join('\n') : '*Nobody on any source yet.*';
+  let body = rows.length ? rows.map(x => `R${mark(x.r)} T${mark(x.t)} A${mark(x.a)} M${mark(x.m)}  ${x.name}`).join('\n') : '*Nobody on any source yet.*';
   if (body.length > 3300) {
     let cut = '';
     for (const line of body.split('\n')) { if ((cut + line).length > 3200) break; cut += `${line}\n`; }
@@ -173,14 +186,15 @@ function compareEmbed(week, rows, { now, reset = DEFAULT_RESET, trackerSince = n
   // No note for a partial week: RSClanTrack's "capped this week" covers the whole week anyway.
   if (trackerSince == null) notes.push('*Citadel Tracker channel could not be read.*');
   else if (trackerSince > span.from) notes.push(`*Citadel Tracker only read from ${ts(trackerSince)}.*`);
+  if (advStats) notes.push(`*Adventurer's Logs: ${advStats.readable} of ${advStats.members} members readable, ${advStats.hidden} without a public log, the rest not read yet.*`);
   if (!manualFound) notes.push('*No manual list for this week.*');
   const head = week.end
     ? `**Final.** Week ${ts(span.from)} → ${ts(span.to)}.`
     : `**This week so far.** Week started ${ts(span.from)}, next reset about ${ts(span.to)}. Updated ${ts(now, 'R')}.`;
   return {
     title: `${AUTO_TITLE}${week.end ? ' (final)' : ' (this week)'}`,
-    description: `${head}\nRSClanTrack **${sum.r}** · Citadel Tracker **${sum.t}** · Manual 👍 **${sum.m}** · all agree on **${sum.agree}** of ${sum.total}\n` +
-      `R = RSClanTrack roster · T = Citadel Tracker bot · M = manual entry with 👍\n✅ has it · ❌ doesn't · 〰️ near the reset (could be either week)` +
+    description: `${head}\nRSClanTrack **${sum.r}** · Citadel Tracker **${sum.t}** · Adventurer's Log **${sum.a}** · Manual 👍 **${sum.m}** · all agree on **${sum.agree}** of ${sum.total}\n` +
+      `R = RSClanTrack roster · T = Citadel Tracker bot · A = Adventurer's Log · M = manual entry with 👍\n✅ has it · ❌ doesn't · ➖ can't tell · 〰️ near the reset (could be either week)` +
       `${notes.length ? `\n${notes.join('\n')}` : ''}\n\n${body}`,
     color: week.end ? 0x95a5a6 : 0x7f8c8d,
     footer: { text: `Comparison only, not used for the raffle · names matched ignoring case/spaces, so a nickname that isn't the RSN shows as a difference · reset ${resetText(reset)}` }
@@ -194,7 +208,9 @@ function readAutoSettings(raw = {}) {
   return {
     channelId: id(raw.Cap_Auto_Channel_ID, '1582649847310327930'),
     clanId: (str(raw.Cap_RSClanTrack_Clan_ID).match(/\d+/) || ['3313'])[0],
-    trackerChannelId: id(raw.Cap_Tracker_Channel_ID, '1258202167655796826')
+    trackerChannelId: id(raw.Cap_Tracker_Channel_ID, '1258202167655796826'),
+    advLog: !/^off$/i.test(str(raw.Cap_Adventurers_Log)),
+    clanName: str(raw.Cap_Clan_Name) || 'Myriad'
   };
 }
 
@@ -213,6 +229,12 @@ function start({ client, sheet, manual = () => ({}) }) {
   let reset = DEFAULT_RESET;
   let resetReadAt = 0;
   let lastText = new Map(); // messageId -> description last written (skip edits that change nothing)
+
+  const first = readAutoSettings(sheet.getRawSettings());
+  const adv = createReader({ clanName: first.clanName });
+  let advLoaded = false;
+  const loadAdv = () => { if (!advLoaded && sheet.isAvailable()) { adv.load(sheet.getRawSettings().Cap_Adv_Log); advLoaded = true; } return advLoaded; };
+  const advOn = () => { const c = readAutoSettings(sheet.getRawSettings()); return Boolean(c.channelId && c.advLog); };
 
   const tracker = { caps: new Map(), lastId: null, since: null, channelId: '', warned: false };
   async function refreshTracker(channelId) {
@@ -261,8 +283,9 @@ function start({ client, sheet, manual = () => ({}) }) {
   function embedFor(week, now) {
     const span = weekSpan(week, reset);
     const man = manualFor(span);
-    const rows = compareSources({ rs: week.names, caps: [...tracker.caps.values()], manual: man }, span);
-    return compareEmbed(week, rows, { now, reset, trackerSince: tracker.since, manualFound: man !== null });
+    const on = advOn();
+    const rows = compareSources({ rs: week.names, caps: [...tracker.caps.values()], manual: man, adv: on ? { caps: adv.capList(), noCap: n => adv.noCap(n, span, Boolean(week.end)) } : null }, span);
+    return compareEmbed(week, rows, { now, reset, trackerSince: tracker.since, manualFound: man !== null, advStats: on ? adv.stats() : null });
   }
 
   async function show(channel, messageId, embed, { force = false } = {}) {
@@ -290,6 +313,12 @@ function start({ client, sheet, manual = () => ({}) }) {
       if (lastWeek === undefined) lastWeek = readLastWeek(raw.Cap_Auto_Last_Week);
       await refreshReset(s.clanId);
       await refreshTracker(s.trackerChannelId).catch(err => console.warn(`⚠️ Cappers auto log: Citadel Tracker check failed: ${err.message}`));
+      if (loadAdv() && s.advLog) {
+        const text = adv.toSave();
+        if (text) await sheet.setSetting('Cap_Adv_Log', text).catch(err => { adv.unsaved(); console.warn(`⚠️ Cappers auto log: saving the Adventurer's Log caps failed: ${err.message}`); });
+        const st = adv.stats();
+        console.log(`📜 Adventurer's Logs: ${st.readable}/${st.members} readable, ${st.hidden} hidden, limited ${st.limited}x, one request per ${Math.round(st.gap / 1000)} s.`);
+      }
       let current;
       try {
         current = await fetchCappers(s.clanId);
@@ -331,6 +360,7 @@ function start({ client, sheet, manual = () => ({}) }) {
   const s = readAutoSettings(sheet.getRawSettings());
   console.log(`🤖 Cappers auto log (comparison): ${s.channelId ? `ON (channel ${s.channelId})` : 'OFF (Settings: Cap_Auto_Channel_ID is off)'}.`);
   setTimeout(run, 60 * 1000);
+  startReader(adv, () => advOn() && loadAdv());
   setInterval(run, EVERY_MS);
   return { run };
 }

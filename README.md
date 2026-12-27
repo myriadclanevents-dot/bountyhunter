@@ -147,6 +147,12 @@ reads RSClanTrack's roster and the Citadel Tracker bot, and keeps one message pe
 name with `R` (RSClanTrack) / `T` (Citadel Tracker) / `M` (manual 👍) marks, to see which automatic
 source is reliable enough to replace manual entries later. State: `Cap_Auto_Week_State`, `Cap_Auto_Last_Week` (bot-written).
 
+**4th source, Adventurer's Log (`caps-adv.js`, the `A` mark):** reads every clan member's public log, one player
+at a time (20 seconds to 5 minutes apart, it adjusts itself), around the clock. A full pass takes hours. Jagex answers 404 both for a hidden log and when the bot goes too fast, so the bot
+double-checks 404s against a player who works and slows down by itself. `A➖` = that log can't be read (not "didn't cap").
+Optional settings: `Cap_Adventurers_Log` (`off` = disabled), `Cap_Clan_Name` (default `Myriad`, needs a bot restart).
+`Cap_Adv_Log` is written by the bot.
+
 **Pinned:** this week's live message and last week's Final (with the draw button). When a week ends,
 the week before that is unpinned. The bot needs the *Pin Messages* (or *Manage Messages*) permission in that channel.
 
