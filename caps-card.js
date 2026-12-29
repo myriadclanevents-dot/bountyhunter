@@ -124,8 +124,8 @@ function paginate(names) {
   return { pages, more: Math.max(0, names.length - at) };
 }
 
-/** card: { title, sub, facts: [text], names, done } → [PNG buffer, …]. done = finished week (dusk). */
-function listCards({ title, sub, facts, names, done }) {
+/** card: { title, sub, note (small, under sub), facts: [text], names, done } → [PNG buffer, …]. done = finished week (dusk). */
+function listCards({ title, sub, note = '', facts, names, done }) {
   const { pages } = paginate(names);
   const ruler = createCanvas(1, 1).getContext('2d');
   return pages.map((page, i) => {
@@ -138,6 +138,7 @@ function listCards({ title, sub, facts, names, done }) {
       skyline(g, BAND, done ? DUSK : DAWN);
       fit(g, title, PAD, 92, 560, { size: 68, weight: 700, min: 40 });
       fit(g, sub, PAD, 152, 470, { size: 27, weight: 400 });
+      if (note) fit(g, note, PAD, 206, 400, { size: 20, weight: 400, color: '#d5e8e4' });
       facts.forEach((f, k) => fit(g, f, PAD, factsTop + k * 36, W - 2 * PAD, { size: 25, weight: 400, color: C.soft }));
     }
     if (placed.length) pills(g, placed, top);

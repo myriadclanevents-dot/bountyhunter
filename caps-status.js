@@ -16,7 +16,7 @@
 // Once a week the people in Cap_Reminder_IDs get a DM to check that it all works.
 //
 // OFF until Settings Cap_Status_Channel_ID is filled in.
-// State (bot-written): Cap_Status_Messages, Cap_Citadel_Needs, Cap_Reminder_Sent, Cap_Streaks,
+// State (bot-written): Cap_Status_Messages, Cap_Citadel_Needs, Cap_Reminder_Sent, Cap_Streaks, Cap_Week_Counts,
 // Cap_Added (record of /caps add and remove, last 8 weeks).
 
 const {
@@ -157,7 +157,7 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
  * A week as { color, card, text, button }: what the message shows, before any drawing.
  * before = everyone's streak before this week, risk = streaks that still need a cap this week.
  */
-function weekView(week, entriesId, { winners = [], before = {}, risk = [], frozen = [], now = Date.now() } = {}) {
+function weekView(week, entriesId, { winners = [], before = {}, risk = [], frozen = [], record = null, now = Date.now() } = {}) {
   const names = rankedNames(week.rows, before);
   const top = names[0]?.streak || 0;
   const holders = names.filter(n => n.streak === top);
@@ -184,7 +184,8 @@ function weekView(week, entriesId, { winners = [], before = {}, risk = [], froze
   if (legend) text.push(`-# ${legend}`);
   return {
     color: week.final ? DUSK : DAWN,
-    card: { title: week.final ? `${names.length} capped` : `${names.length} capped so far`, sub: `${week.final ? 'Last week' : 'This week'}, ${day(week.span.from)} - ${day(week.span.to)}`, facts, names, done: week.final },
+    card: { title: week.final ? `${names.length} capped` : `${names.length} capped so far`, sub: `${week.final ? 'Last week' : 'This week'}, ${day(week.span.from)} - ${day(week.span.to)}`, facts, names,
+      note: record ? `${record.year} record: ${record.n} in one week${Math.abs(record.from - week.span.from) < DAY ? ' (this one!)' : ''}` : '', done: week.final },
     text: text.join('\n'),
     button: week.final ? '' : entriesId, remind: !week.final
   };
@@ -225,7 +226,7 @@ function viewPayload(view, guildId = '', draw = cards) {
   } catch (err) {
     console.warn(`⚠️ Citadel board: drawing the card failed, using text: ${err.message}`);
     files = [];
-    const stats = card.names ? `\n${[card.sub, ...card.facts].join('\n')}\n\n${listText(card.names, 2000)}` : '';
+    const stats = card.names ? `\n${[card.sub, ...card.facts, card.note].filter(Boolean).join('\n')}\n\n${listText(card.names, 2000)}` : '';
     box.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${card.title}${stats}`));
   }
   if (view.text) box.addTextDisplayComponents(new TextDisplayBuilder().setContent(view.text));
@@ -284,6 +285,7 @@ function start({ client, sheet, weeks: readWeeks, raffle = () => null, freezes =
   let timeWarned = '';
   let streaks;          // caps-streaks.js state; undefined = not read yet
   let streaksSaved = '';
+  let weekCounts;       // how many capped per finished week, for the record; undefined = not read yet
   let record;           // readAdded; undefined = not read yet
   const addedRecord = () => {
     if (record === undefined && sheet.isAvailable()) record = readAdded(sheet.getRawSettings().Cap_Added);
@@ -301,7 +303,13 @@ function start({ client, sheet, weeks: readWeeks, raffle = () => null, freezes =
   /** Keeps the streaks up to date with last week's list (late screenshots included). */
   async function trackStreaks(raw, last) {
     if (streaks === undefined) { streaks = streakLib.read(raw.Cap_Streaks); streaksSaved = streaks ? JSON.stringify(streaks) : ''; }
+    if (weekCounts === undefined) weekCounts = streakLib.readCounts(raw.Cap_Week_Counts);
     if (!last?.final) return;
+    const next = streakLib.setCount(weekCounts, { from: last.span.from, n: boardNames(last.rows).length });
+    if (JSON.stringify(next) !== JSON.stringify(weekCounts)) {
+      const ok = await sheet.setSetting('Cap_Week_Counts', JSON.stringify(next));
+      if (!ok || ok.ok !== false) weekCounts = next; // else: tried again on the next refresh
+    }
     streaks = streakLib.update(streaks, { from: last.span.from, to: last.span.to, names: boardNames(last.rows).map(n => n.name) }, freezes());
     if (!streaks) return; // nothing to count before 2027
     const text = JSON.stringify(streaks);
@@ -423,7 +431,7 @@ function start({ client, sheet, weeks: readWeeks, raffle = () => null, freezes =
     if (!saved.needs && !live) return;
     if (last) saved.last = await show(channel, saved.last, weekView(last, s.entriesId, { winners: winnersOf(last), before: beforeOf(last), frozen: (last.final && streaks?.frozen || []).map(f => ({ ...f, streak: streakLib.lookup(streaks.base, f.name) })), now: now() }));
     saved.needs = await show(channel, saved.needs, needsView(parse(raw.Cap_Citadel_Needs)));
-    if (live) saved.live = await show(channel, saved.live, weekView(live, s.entriesId, { before: beforeOf(live), risk: streakLib.atRisk(streaks, boardNames(live.rows).map(n => n.name)), now: now() }));
+    if (live) saved.live = await show(channel, saved.live, weekView(live, s.entriesId, { before: beforeOf(live), record: streakLib.record(weekCounts || [], { from: live.span.from, n: boardNames(live.rows).length }), risk: streakLib.atRisk(streaks, boardNames(live.rows).map(n => n.name)), now: now() }));
     if (JSON.stringify(saved) !== before) await sheet.setSetting('Cap_Status_Messages', JSON.stringify(saved));
   }
 
