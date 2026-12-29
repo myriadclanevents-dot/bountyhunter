@@ -307,15 +307,16 @@ const interaction = (extra = {}) => ({ user: { id: '55555', tag: 'x' }, member: 
     assert.ok(view.card.facts.includes('Streak saved by a freeze: Ann (2)'));
   });
 
-  await test('record: most cappers in one week of 2027, corrected with last week, new each year; December 2026 never counts', async () => {
+  await test('record: most cappers in one week since 2027, corrected with last week, never resets; December 2026 never counts', async () => {
     const W = 7 * 24 * H, at = i => span.to + i * W;
     let log = st.setCount([], { from: span.from, n: 99 });
     assert.deepEqual([log, st.record(log, { from: span.from, n: 9 })], [[], null]);
     log = st.setCount(st.setCount(log, { from: at(0), n: 20 }), { from: at(1), n: 25 });
-    assert.deepEqual(st.record(log, { from: at(2), n: 3 }), { year: 2027, n: 25, from: at(1) });
+    assert.deepEqual(st.record(log, { from: at(2), n: 3 }), { n: 25, from: at(1) });
     log = st.setCount(log, { from: at(1) + H, n: 18 }); // names removed, reset guess moved a little
     assert.deepEqual([log.length, st.record(log, { from: at(2), n: 3 }).n, st.record(log, { from: at(2), n: 21 }).n], [2, 20, 21]);
-    assert.equal(st.record(log, { from: at(53), n: 4 }).year, 2028); assert.equal(st.record(log, { from: at(53), n: 4 }).n, 4);
+    const years = st.setCount(st.setCount(log, { from: at(53), n: 4 }), { from: at(110), n: 5 }); // 2028 and 2029
+    assert.deepEqual(st.record(years, { from: at(111), n: 6 }), { n: 20, from: at(0) });
 
     const raw = { Cap_Status_Channel_ID: '77777' }; const x = setup(raw); let saves = 0;
     const set = x.sheet.setSetting; x.sheet.setSetting = async (k, v) => { if (k === 'Cap_Week_Counts') saves++; return set(k, v); };
@@ -324,8 +325,8 @@ const interaction = (extra = {}) => ({ user: { id: '55555', tag: 'x' }, member: 
     await b.run(); await b.run();
     assert.equal(saves, 1); assert.deepEqual(st.readCounts(raw.Cap_Week_Counts), [{ from: at(0), n: 7 }]);
     const note = r => c.weekView(wk(1, 2, false), '9', { record: r }).card.note;
-    assert.equal(note({ year: 2027, n: 7, from: at(0) }), '2027 record: 7 in one week');
-    assert.match(note({ year: 2027, n: 9, from: at(1) }), /this one!/); assert.equal(note(null), '');
+    assert.equal(note({ n: 7, from: at(0) }), 'Record since 2027: 7 in one week');
+    assert.match(note({ n: 9, from: at(1) }), /this one!/); assert.equal(note(null), '');
   });
 
   await test('screenshot channel: points to the board while it is on', () => {

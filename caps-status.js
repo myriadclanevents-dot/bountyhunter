@@ -185,7 +185,7 @@ function weekView(week, entriesId, { winners = [], before = {}, risk = [], froze
   return {
     color: week.final ? DUSK : DAWN,
     card: { title: week.final ? `${names.length} capped` : `${names.length} capped so far`, sub: `${week.final ? 'Last week' : 'This week'}, ${day(week.span.from)} - ${day(week.span.to)}`, facts, names,
-      note: record ? `${record.year} record: ${record.n} in one week${Math.abs(record.from - week.span.from) < DAY ? ' (this one!)' : ''}` : '', done: week.final },
+      note: record ? `Record since 2027: ${record.n} in one week${Math.abs(record.from - week.span.from) < DAY ? ' (this one!)' : ''}` : '', done: week.final },
     text: text.join('\n'),
     button: week.final ? '' : entriesId, remind: !week.final
   };

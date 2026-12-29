@@ -65,22 +65,21 @@ const atRisk = (state, liveNames) => Object.entries(after(state))
   .filter(([n, v]) => v >= 2 && !liveNames.some(x => same(x, n))).map(([name, streak]) => ({ name, streak }));
 
 /**
- * The record: most cappers in one week of a year. log (Settings Cap_Week_Counts) = [{ from, n }], one per finished week,
- * so a late change to last week's list also corrects the record. Counts from 2027 on, a new record each year.
+ * The record: most cappers in one week, ever since 2027 (it never resets). log (Settings Cap_Week_Counts) = [{ from, n }], one per finished week,
+ * so a late change to last week's list also corrects the record.
  */
-const yearOf = from => new Date(from + 3.5 * DAY).getUTCFullYear();
 function readCounts(raw) {
   try { const l = JSON.parse(String(raw || '')); return Array.isArray(l) ? l.filter(w => w && Number.isFinite(w.from) && Number.isInteger(w.n)) : []; } catch (_) { return []; }
 }
 function setCount(log, { from, n }) {
   if (!counts(from)) return log;
-  return [...log.filter(w => Math.abs(w.from - from) >= DAY && yearOf(w.from) >= yearOf(from) - 1), { from, n }];
+  return [...log.filter(w => Math.abs(w.from - from) >= DAY), { from, n }];
 }
-/** live: this week so far { from, n }. → { year, n, from } or null (nothing counted yet). */
+/** live: this week so far { from, n }. → { n, from } or null (nothing counted yet). */
 function record(log, live) {
   if (!live || !counts(live.from)) return null;
-  const best = setCount(log, live).filter(w => yearOf(w.from) === yearOf(live.from) && w.n > 0).sort((a, b) => b.n - a.n || a.from - b.from)[0];
-  return best ? { year: yearOf(live.from), n: best.n, from: best.from } : null;
+  const best = setCount(log, live).filter(w => w.n > 0).sort((a, b) => b.n - a.n || a.from - b.from)[0];
+  return best ? { n: best.n, from: best.from } : null;
 }
 
 module.exports = { readCounts, setCount, record, counts, read, update, after, lookup, atRisk, same };
