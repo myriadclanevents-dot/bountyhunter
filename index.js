@@ -1616,7 +1616,7 @@ client.once(Events.ClientReady, async () => {
   wb.refreshBoard();
   console.log(`🎯 Goal whiteboard: ${!wb.enabled() ? 'OFF (Settings: Whiteboard_Enabled is not TRUE)' : sheet.goalsReady() ? `${sheet.getGoals().filter(g => g.status === 'active').length} active goals` : 'OFF (the sheet runs an Apps Script without the Goals tab)'}.`);
   setInterval(tick, 60 * 1000);
-  capsFeature = require('./caps').start({ client, sheet, isAdmin, board: week => capsBoard?.listFor(week) });
+  capsFeature = require('./caps').start({ client, sheet, isAdmin, board: week => capsBoard?.listFor(week), edit: o => capsBoard.editList(o) });
   const capsAuto = require('./caps-auto').start({ client, sheet, manual: () => capsFeature.weeks() }); // comparison log + the lists for the board
   capsBoard = capsStatus.start({ client, sheet, weeks: capsAuto.weeks, raffle: () => capsFeature.weeks().lastWeek });
   tick();

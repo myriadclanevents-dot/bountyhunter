@@ -51,6 +51,14 @@ function camera(g, x, y, color, hole) {
   g.beginPath(); g.arc(x + 12, y + 1.5, 5, 0, Math.PI * 2); g.fillStyle = hole; g.fill();
 }
 
+function pen(g, x, y, color, hole) {
+  g.save(); g.translate(x + 11, y); g.rotate(Math.PI / 4); g.fillStyle = color;
+  g.beginPath(); g.roundRect(-4, -14, 8, 21, 2); g.fill();
+  g.beginPath(); g.moveTo(-4, 8); g.lineTo(4, 8); g.lineTo(0, 15); g.closePath(); g.fill();
+  g.fillStyle = hole; g.fillRect(-4, -9, 8, 2);
+  g.restore();
+}
+
 /** A tower with battlements, standing on `base`. */
 function tower(g, x, base, w, h, teeth = 3) {
   const top = base - h, t = w / (teeth * 2 - 1);
@@ -80,7 +88,7 @@ function flow(g, names) {
     const hot = n.streak >= 2;
     g.font = `700 24px ${SANS}`;
     const tw = hot ? g.measureText(String(n.streak)).width : 0;
-    const extra = 40 + (hot ? tw + 38 : 0) + (n.shot ? 36 : 0);
+    const extra = 40 + (hot ? tw + 38 : 0) + (n.shot || n.added ? 36 : 0);
     g.font = `600 25px ${SANS}`;
     const w = Math.min(PILL_MAX, Math.ceil(g.measureText(n.name).width) + extra + 1);
     if (x > PAD && x + w > W - PAD) { x = PAD; line++; }
@@ -90,7 +98,7 @@ function flow(g, names) {
   });
 }
 
-/** names: [{ name, shot, streak }] */
+/** names: [{ name, shot, added, streak }] */
 function pills(g, placed, y) {
   for (const { n, x, line, w, tw, extra } of placed) {
     const hot = n.streak >= 2, mid = y + line * ROW + PILL / 2;
@@ -103,7 +111,8 @@ function pills(g, placed, y) {
       flame(g, right - tw - 24, mid, 23, ink);
       right -= tw + 36;
     }
-    if (n.shot) camera(g, right - 24, mid, hot ? ink : C.soft, fill);
+    if (n.added) pen(g, right - 24, mid, hot ? ink : C.soft, fill);
+    else if (n.shot) camera(g, right - 24, mid, hot ? ink : C.soft, fill);
   }
 }
 

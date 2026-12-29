@@ -142,10 +142,10 @@ const T = Date.UTC(2026, 11, 12, 22);
     assert.equal(fin.end, T + 7 * DAY);
   });
 
-  await test('/caps command is admin-only with list + draw', () => {
+  await test('/caps command is admin-only: list, draw, add, remove', () => {
     assert.equal(c.command.name, 'caps');
     assert.ok(c.command.default_member_permissions);
-    assert.deepEqual(c.command.options.map(o => o.name), ['list', 'draw']);
+    assert.deepEqual(c.command.options.map(o => o.name), ['list', 'draw', 'add', 'remove']);
   });
 
   console.log(`✅ caps: ${passed} tests passed`);

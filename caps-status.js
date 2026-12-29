@@ -5,7 +5,7 @@
 //   3. this week's cappers so far
 //
 // Source of truth = RSClanTrack, plus approved screenshots (caps.js, marked 📷) for people it
-// missed. The other sources stay in the comparison log (caps-auto.js) and never count here.
+// missed and names an admin added with /caps add (marked ✍️). The other sources stay in the comparison log (caps-auto.js) and never count here.
 // The raffle in caps.js draws from this same list (listFor). Being on the list is the
 // player's own responsibility: missing = post a screenshot.
 //
@@ -16,7 +16,8 @@
 // Once a week the people in Cap_Reminder_IDs get a DM to check that it all works.
 //
 // OFF until Settings Cap_Status_Channel_ID is filled in.
-// State (bot-written): Cap_Status_Messages, Cap_Citadel_Needs, Cap_Reminder_Sent, Cap_Streaks.
+// State (bot-written): Cap_Status_Messages, Cap_Citadel_Needs, Cap_Reminder_Sent, Cap_Streaks,
+// Cap_Added (record of /caps add and remove, last 8 weeks).
 
 const {
   SlashCommandBuilder, ActionRowBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, MessageFlags, PermissionFlagsBits,
@@ -69,15 +70,37 @@ const enabled = raw => Boolean(readStatusSettings(raw).channelId);
 const parse = raw => { try { const v = JSON.parse(String(raw || '')); return v && typeof v === 'object' ? v : null; } catch (_) { return null; } };
 
 /**
- * Rows of the source comparison → the list that counts: [{ name, shot }].
+ * Rows of the source comparison → the list that counts: [{ name, shot, added }].
+ * added = only there because an admin added it (x, see withAdded); it drops the mark once another source has it.
  * RSClanTrack, plus approved screenshots of people it doesn't have (shot = true). A nickname like
  * "Dio | Diodegro" is the same person as Diodegro on RSClanTrack, so nobody is listed twice.
  */
 function boardNames(rows) {
   const known = rows.filter(x => x.r).map(x => x.name);
   const listed = name => known.some(n => streakLib.same(n, name));
-  return rows.filter(x => x.r || (x.m === true && !listed(x.name))).map(x => ({ name: x.name, shot: !x.r }));
+  const out = rows.filter(x => x.r || (x.m === true && !listed(x.name))).map(x => ({ name: x.name, shot: !x.r, added: false }));
+  for (const x of rows) if (x.x && !out.some(n => streakLib.same(n.name, x.name))) out.push({ name: x.name, shot: false, added: true });
+  return out;
 }
+
+/** The admin record (Settings Cap_Added): [{ from, name, by, at, off }], off = removed again. */
+function readAdded(raw) {
+  try {
+    const list = JSON.parse(String(raw || ''));
+    return Array.isArray(list) ? list.filter(e => e && Number.isFinite(e.from) && e.name).map(e => ({ ...e, name: String(e.name) })) : [];
+  } catch (_) { return []; }
+}
+/** Names added by an admin for the week starting at `from` and not removed again. */
+function addedNames(record, from) {
+  let names = [];
+  for (const e of record) {
+    if (Math.abs(e.from - from) >= DAY) continue;
+    names = names.filter(n => !streakLib.same(n, e.name));
+    if (!e.off) names.push(e.name);
+  }
+  return names;
+}
+const withAdded = (week, record) => week && ({ ...week, rows: [...week.rows, ...addedNames(record, week.span.from).map(name => ({ name, r: false, m: false, x: true }))] });
 
 /** boardNames + streak, longest streak first. before = everyone's streak before this week. */
 function rankedNames(rows, before = {}) {
@@ -89,7 +112,7 @@ function listText(names, max = 3000) {
   if (!names.length) return '*Nobody yet.*';
   let out = '';
   for (const [i, n] of names.entries()) {
-    const line = `${i + 1}. ${n.name}${n.shot ? ' 📷' : ''}${n.streak >= 2 ? ` 🔥 ${n.streak}` : ''}\n`;
+    const line = `${i + 1}. ${n.name}${n.shot ? ' 📷' : ''}${n.added ? ' ✍️' : ''}${n.streak >= 2 ? ` 🔥 ${n.streak}` : ''}\n`;
     if ((out + line).length > max) return `${out}… and ${names.length - i} more`;
     out += line;
   }
@@ -113,7 +136,7 @@ function statusEmbed(week, entriesId, { winners = [], before = {}, now = Date.no
   }
   return {
     title: week.final ? '🏰 Last week\'s cappers' : '🏰 This week\'s cappers',
-    description: `${head}${names.some(n => n.shot) ? '\n📷 = added with a screenshot' : ''}${names.some(n => n.streak >= 2) ? '\n🔥 = weeks in a row' : ''}\n\n${listText(names)}`,
+    description: `${head}${names.some(n => n.shot) ? '\n📷 = added with a screenshot' : ''}${names.some(n => n.added) ? '\n✍️ = added by an admin' : ''}${names.some(n => n.streak >= 2) ? '\n🔥 = weeks in a row' : ''}\n\n${listText(names)}`,
     color: week.final ? 0x95a5a6 : 0x2ecc71
   };
 }
@@ -140,7 +163,7 @@ function weekView(week, entriesId, { winners = [], before = {}, risk = [], now =
     else if (top < 2) facts.push('Cap every week to build a streak');
   }
   const where = entriesId ? `<#${entriesId}>` : 'the entries channel';
-  const legend = [names.some(n => n.streak >= 2) ? '🔥 weeks in a row' : '', names.some(n => n.shot) ? '📷 added with a screenshot' : ''].filter(Boolean).join(' · ');
+  const legend = [names.some(n => n.streak >= 2) ? '🔥 weeks in a row' : '', names.some(n => n.shot) ? '📷 added with a screenshot' : '', names.some(n => n.added) ? '✍️ added by an admin' : ''].filter(Boolean).join(' · ');
   const text = [];
   if (!week.final && now >= week.span.to) text.push('**The week has just ended.** The new list starts once RSClanTrack registers the reset, usually within a few hours.');
   else if (!week.final) {
@@ -244,13 +267,20 @@ function mayEdit(i, ownerIds) {
  * weeks() → { live, last, readAt } from caps-auto.js; live/last = { span, rows, final } or null.
  * raffle() → caps.js' last finished week ({ start, winners }) or null.
  */
-function start({ client, sheet, weeks, raffle = () => null, now = Date.now }) {
+function start({ client, sheet, weeks: readWeeks, raffle = () => null, now = Date.now }) {
   let saved;            // { channelId, needs, last, live } = message ids
   let running = null;
   let again = false;
   let timeWarned = '';
   let streaks;          // caps-streaks.js state; undefined = not read yet
   let streaksSaved = '';
+  let record;           // readAdded; undefined = not read yet
+  const addedRecord = () => {
+    if (record === undefined && sheet.isAvailable()) record = readAdded(sheet.getRawSettings().Cap_Added);
+    return record || [];
+  };
+  /** The weeks of caps-auto.js, with the names admins added. */
+  const weeks = () => { const w = readWeeks(); return { ...w, live: withAdded(w.live, addedRecord()), last: withAdded(w.last, addedRecord()) }; };
   const shown = new Map(); // message id -> what it shows (skip edits that change nothing)
 
   const winnersOf = week => { const r = raffle(); return week && r && Math.abs(r.start - week.span.from) < DAY ? r.winners || [] : []; };
@@ -279,6 +309,36 @@ function start({ client, sheet, weeks, raffle = () => null, now = Date.now }) {
     const week = [last, live].find(w => w && Math.abs(w.span.from - from) < DAY);
     if (!week) return { channelId: s.channelId, names: null, final: false, embed: null };
     return { channelId: s.channelId, names: boardNames(week.rows).map(n => n.name), final: week.final, embed: statusEmbed(week, s.entriesId, { winners: winnersOf(week), before: beforeOf(week), now: now() }) };
+  }
+
+  /**
+   * /caps add and remove: puts a name on (or takes it off) the list of the week starting at `from`.
+   * Only names added this way can be removed. Returns the answer for the admin.
+   */
+  async function editList({ from, name, by, remove = false }) {
+    if (!readStatusSettings(sheet.getRawSettings()).channelId) return 'The citadel board is switched off, so there is no list to change.';
+    if (!sheet.isAvailable()) return 'The sheet is not reachable right now, so nothing was changed. Please try again later.';
+    const clean = String(name).replace(/\s+/g, ' ').trim();
+    if (!/^[a-z0-9 _-]{1,12}$/i.test(clean)) return 'That is not a RuneScape name (at most 12 letters, numbers, spaces, - or _). Nothing was changed.';
+    const mine = addedNames(addedRecord(), from);
+    const { live, last } = weeks();
+    const week = [last, live].find(w => w && Math.abs(w.span.from - from) < DAY);
+    const list = week ? boardNames(week.rows) : mine.map(n => ({ name: n, added: true }));
+    const there = list.find(n => streakLib.same(n.name, clean));
+    const label = `the week of ${ts(from, 'D')}`;
+    if (!remove && there) return `**${there.name}** is already on the list for ${label}. Nothing was changed.`;
+    if (remove && !mine.some(n => streakLib.same(n, clean))) {
+      return there ? `**${there.name}** is on the list through RSClanTrack or a screenshot, so it can't be removed with this command.`
+        : `**${clean}** was not added by an admin for ${label}.${mine.length ? ` Added names: ${mine.join(', ')}.` : ''}`;
+    }
+    const old = record;
+    record = [...addedRecord().filter(e => now() - e.from < 8 * 7 * DAY), { from, name: clean, by, at: now(), ...(remove ? { off: true } : {}) }];
+    const res = await Promise.resolve(sheet.setSetting('Cap_Added', JSON.stringify(record))).catch(() => ({ ok: false }));
+    if (res && res.ok === false) { record = old; return 'It could not be saved in the sheet, so nothing was changed. Please try again later.'; }
+    console.log(`✍️ Cappers list: ${by} ${remove ? 'removed' : 'added'} ${clean} (week ${new Date(from).toISOString().slice(0, 10)}).`);
+    await run();
+    if (remove) return `Removed **${clean}** from ${label}.${there && !there.added ? ' The name stays on the list, because RSClanTrack or a screenshot has it too.' : ''}`;
+    return `Added **${clean}** to ${label}. ${week ? 'The name counts for the board and the raffle' : 'It shows on the board once RSClanTrack has registered the reset'}. Typed it wrong? Undo it with \`/caps remove\`.`;
   }
 
   /** Edits the message, or posts it if it is really gone. Returns its id ('' = could not). */
@@ -385,10 +445,10 @@ function start({ client, sheet, weeks, raffle = () => null, now = Date.now }) {
   console.log(`🧱 Citadel board: ${s.channelId ? `ON (channel ${s.channelId}, ${s.reminderIds.length} people get the weekly DM)` : 'OFF (Settings: Cap_Status_Channel_ID is empty)'}.`);
   setTimeout(run, 2 * 60 * 1000); // after the first read of the sources
   setInterval(run, EVERY_MS);
-  return { run, handle, listFor };
+  return { run, handle, listFor, editList };
 }
 
 module.exports = {
-  inOrder,  readStatusSettings, enabled, parseTime, boardNames, rankedNames, statusEmbed, weekView, needsView, viewPayload, reminderDue, reminderText, mayEdit, start,
+  inOrder, readAdded, addedNames, withAdded,  readStatusSettings, enabled, parseTime, boardNames, rankedNames, statusEmbed, weekView, needsView, viewPayload, reminderDue, reminderText, mayEdit, start,
   command: command.toJSON(), MODAL_ID, DEFAULT_NEEDS
 };

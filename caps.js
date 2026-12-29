@@ -233,7 +233,15 @@ const command = new SlashCommandBuilder()
   .addSubcommand(c => c.setName('list').setDescription('This week\'s list (re-reads the screenshots now)'))
   .addSubcommand(c => c.setName('draw').setDescription('Draw a raffle winner (posted in the cappers channel)')
     .addStringOption(o => o.setName('week').setDescription('Which week (default: the last finished week)')
-      .addChoices({ name: 'Last finished week', value: 'last' }, { name: 'This week so far (test, not counted)', value: 'this' })));
+      .addChoices({ name: 'Last finished week', value: 'last' }, { name: 'This week so far (test, not counted)', value: 'this' })))
+  .addSubcommand(c => c.setName('add').setDescription('Put a player on the capped list by hand')
+    .addStringOption(o => o.setName('player').setDescription('RuneScape name').setRequired(true).setMaxLength(12))
+    .addStringOption(o => o.setName('week').setDescription('Which week').setRequired(true)
+      .addChoices({ name: 'This week', value: 'this' }, { name: 'Last week (until the raffle is drawn)', value: 'last' })))
+  .addSubcommand(c => c.setName('remove').setDescription('Undo a name that was added with /caps add')
+    .addStringOption(o => o.setName('player').setDescription('RuneScape name').setRequired(true).setMaxLength(12))
+    .addStringOption(o => o.setName('week').setDescription('Which week').setRequired(true)
+      .addChoices({ name: 'This week', value: 'this' }, { name: 'Last week (until the raffle is drawn)', value: 'last' })));
 
 const copyButton = () => new ButtonBuilder().setCustomId(COPY_ID).setLabel('Copy names').setEmoji('📋').setStyle(ButtonStyle.Secondary);
 /** Buttons on a finished week. */
@@ -259,7 +267,9 @@ const dateText = ms => `<t:${Math.floor(ms / 1000)}:D>`;
  * { channelId, names, final, embed }: the board's list for that week (RSClanTrack + approved screenshots);
  * names = null while there is no list for that week.
  */
-function start({ client, sheet, isAdmin, board = () => undefined }) {
+/** edit({ from, name, by, remove }) → answer text: /caps add and remove, done by the citadel board. */
+function start({ client, sheet, isAdmin, board = () => undefined, edit = async () => 'The citadel board is switched off, so there is no list to change.' }) {
+  let drawing = 0; // real draws going on: last week's list is locked
   const savedRows = new Map(); // weekId -> row last sent to the Cappers tab
   let shownBoard = null;       // board channel the messages were last written for
   /** The names that count for a week: the board's list when it is on (null = not known yet), else the 👍 entries. */
@@ -502,6 +512,19 @@ function start({ client, sheet, isAdmin, board = () => undefined }) {
     return i.editReply({ content: posted ? `Done: **${pick.winner}**. Posted in <#${s.channelId}>.` : `**${pick.winner}** (could not post it in the channel, so note it down).` });
   }
 
+  const drawLast = async i => { drawing++; try { await draw(i, 'last'); } finally { drawing--; } };
+
+  async function editNames(i, remove) {
+    loadSaved();
+    const which = i.options.getString('week');
+    const week = which === 'last' ? lastWeek : state;
+    if (!week) return i.editReply({ content: 'That week is not being tracked yet. Try again in a few minutes.' });
+    if (which === 'last' && (drawing || week.winners.length)) return i.editReply({ content: `The raffle for last week has already been drawn${week.winners.length ? ` (${week.winners.join(', ')})` : ''}, so that list is locked. Nothing was changed.` });
+    const content = await edit({ from: week.start, name: i.options.getString('player'), by: i.user.id, remove });
+    run(); // brings the Cappers tab up to date
+    return i.editReply({ content, allowedMentions: NO_PINGS });
+  }
+
   /** Our slash command and buttons. Returns true if the interaction was ours. */
   async function handle(i) {
     const mine = (i.isChatInputCommand() && i.commandName === 'caps') || (i.isButton() && IDS.has(i.customId));
@@ -522,11 +545,12 @@ function start({ client, sheet, isAdmin, board = () => undefined }) {
       }
       if (i.customId === TEST_ID) { await draw(i, 'this'); return true; }
       if (!lastWeek || lastWeek.messageId !== i.message.id) { await i.editReply({ content: 'This is an older week; the bot only keeps the last finished week. Its list is in the message above.' }); return true; }
-      await draw(i, 'last');
+      await drawLast(i);
       return true;
     }
     const sub = i.options.getSubcommand();
-    if (sub === 'draw') { await draw(i, i.options.getString('week') || 'last'); return true; }
+    if (sub === 'draw') { await (i.options.getString('week') === 'this' ? draw(i, 'this') : drawLast(i)); return true; }
+    if (sub === 'add' || sub === 'remove') { await editNames(i, sub === 'remove'); return true; }
 
     // list
     const problem = await run();

@@ -39,7 +39,7 @@ const interaction = (extra = {}) => ({ user: { id: '55555', tag: 'x' }, member: 
   });
 
   await test('list: RSClanTrack + screenshots only, other sources never count, nobody twice', () => {
-    assert.deepEqual(c.boardNames(rows), [{ name: 'Auto', shot: false }, { name: 'Shot', shot: true }]);
+    assert.deepEqual(c.boardNames(rows), [{ name: 'Auto', shot: false, added: false }, { name: 'Shot', shot: true, added: false }]);
     assert.deepEqual(c.boardNames([row('Diodegro', true, false, null, false), row('Dio | diodegro', false, false, null, true)]).length, 1);
     const live = c.statusEmbed({ span, rows, final: false }, '99999', { now: NOW }).description;
     assert.match(live, /2 capped so far/); assert.match(live, /<#99999>/); assert.match(live, /2\. Shot 📷/);
@@ -214,6 +214,48 @@ const interaction = (extra = {}) => ({ user: { id: '55555', tag: 'x' }, member: 
     assert.match(await f.run(), /same channel/);
     assert.deepEqual(JSON.parse(raw.Cap_Last_Week), lw);
     assert.equal(caps.readLastWeek(JSON.stringify({ ...lw, channelId: '9' })).channelId, '9');
+  });
+
+  await test('/caps add and remove: admins only, both weeks, no doubles, locked after the draw, survives a restart', async () => {
+    const raw = { Cap_Status_Channel_ID: '77777', Cap_Log_Channel_ID: '99999',
+      Cap_Week_State: JSON.stringify({ v: 2, start: span.from, names: [], messageId: 'f2' }),
+      Cap_Last_Week: JSON.stringify({ v: 2, start: lastSpan.from, end: lastSpan.to, names: [], messageId: 'f1', winners: [] }) };
+    const x = setup(raw);
+    let liveRows = rows;
+    const mk = () => c.start({ client: x.client, sheet: x.sheet, now: () => NOW, weeks: () => ({ live: { span, rows: liveRows, final: false }, last: { span: lastSpan, rows: [], final: true }, readAt: NOW }) });
+    let b = mk();
+    const f = caps.start({ client: x.client, sheet: x.sheet, isAdmin: async () => true, board: w => b.listFor(w), edit: o => b.editList(o) });
+    const cmd = async (sub, player, week, admin = true) => {
+      const i = interaction({ commandName: 'caps', isChatInputCommand: () => true, memberPermissions: { has: () => admin }, options: { getSubcommand: () => sub, getString: k => ({ player, week })[k] } });
+      await f.handle(i); return i.replies.at(-1);
+    };
+    const names = w => b.listFor({ start: w.from }).names;
+    assert.match(await cmd('add', 'New One', 'this', false), /Only admins/);
+    assert.match(await cmd('add', ' New  One ', 'this'), /Added \*\*New One\*\*/);
+    assert.match(await cmd('add', 'new_one', 'this'), /already on the list/);
+    assert.match(await cmd('add', 'auto', 'this'), /already on the list/);
+    assert.match(await cmd('add', '<@123>', 'this'), /not a RuneScape name/);
+    assert.deepEqual([names(span), names(lastSpan)], [['Auto', 'Shot', 'New One'], []]);
+    assert.match(textOf([...x.msgs.values()][2].p), /added by an admin/);
+    b = mk(); // restart
+    assert.deepEqual(names(span), ['Auto', 'Shot', 'New One']);
+    assert.match(await cmd('remove', 'Auto', 'this'), /can't be removed/);
+    assert.match(await cmd('remove', 'NEW ONE', 'this'), /Removed/);
+    assert.deepEqual(names(span), ['Auto', 'Shot']);
+    assert.equal(JSON.parse(raw.Cap_Added).length, 2); // the record keeps both, with who did it
+    assert.equal(JSON.parse(raw.Cap_Added)[0].by, '55555');
+    await cmd('add', 'Later', 'this');
+    liveRows = [...rows, row('Later', true, false, null, false)]; // RSClanTrack caught up: once, without the mark
+    assert.deepEqual(c.boardNames(c.withAdded({ span, rows: liveRows }, c.readAdded(raw.Cap_Added)).rows).filter(n => n.name === 'Later'), [{ name: 'Later', shot: false, added: false }]);
+    const save = x.sheet.setSetting; x.sheet.setSetting = async () => ({ ok: false });
+    assert.match(await cmd('add', 'Unsaved', 'last'), /nothing was changed/);
+    x.sheet.setSetting = save;
+    assert.deepEqual(names(lastSpan), []);
+    await cmd('add', 'Winner', 'last');
+    assert.match(await cmd('draw', null, null), /Winner/); // the raffle draws from the added names too
+    assert.match(await cmd('add', 'Too Late', 'last'), /locked/);
+    assert.match(await cmd('remove', 'Winner', 'last'), /locked/);
+    assert.deepEqual(names(lastSpan), ['Winner']);
   });
 
   await test('screenshot channel: points to the board while it is on', () => {
