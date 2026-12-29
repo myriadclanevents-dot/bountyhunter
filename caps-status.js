@@ -1,7 +1,7 @@
 // Citadel status board: the public, read-only citadel page in one (announcement) channel.
 // Three bot messages that are EDITED, never reposted, so the channel stays quiet:
-//   1. what the citadel needs (the citadel owner writes it with /citadel)
-//   2. last week's cappers (final, with the raffle winners)
+//   1. last week's cappers (final, with the raffle winners)
+//   2. what the citadel needs (the citadel owner writes it with /citadel)
 //   3. this week's cappers so far
 //
 // Source of truth = RSClanTrack, plus approved screenshots (caps.js, marked 📷) for people it
@@ -157,6 +157,17 @@ function weekView(week, entriesId, { winners = [], before = {}, risk = [], now =
     text: text.join('\n'),
     button: week.final ? '' : entriesId
   };
+}
+
+/**
+ * The saved message ids, handed out again so the channel reads last week → needs → this week.
+ * A message keeps its place in Discord, so only what it shows changes: nothing is reposted.
+ */
+const ORDER = ['last', 'needs', 'live'];
+function inOrder(saved) {
+  const slots = ORDER.filter(k => saved[k]);
+  const ids = slots.map(k => saved[k]).sort((a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0)); // oldest first
+  return { ...saved, ...Object.fromEntries(slots.map((k, i) => [k, ids[i]])) };
 }
 
 /** needs: { text, at } or null. No text = the general message. */
@@ -324,10 +335,11 @@ function start({ client, sheet, weeks, raffle = () => null, now = Date.now }) {
     if (!saved) saved = parse(raw.Cap_Status_Messages) || {};
     if (saved.channelId !== s.channelId) saved = { channelId: s.channelId };
     const before = JSON.stringify(saved);
+    saved = inOrder(saved);
     // The first time, wait for the lists, so the three messages are posted in the right order.
     if (!saved.needs && !live) return;
-    saved.needs = await show(channel, saved.needs, needsView(parse(raw.Cap_Citadel_Needs)));
     if (last) saved.last = await show(channel, saved.last, weekView(last, s.entriesId, { winners: winnersOf(last), before: beforeOf(last), now: now() }));
+    saved.needs = await show(channel, saved.needs, needsView(parse(raw.Cap_Citadel_Needs)));
     if (live) saved.live = await show(channel, saved.live, weekView(live, s.entriesId, { before: beforeOf(live), risk: streakLib.atRisk(streaks, boardNames(live.rows).map(n => n.name)), now: now() }));
     if (JSON.stringify(saved) !== before) await sheet.setSetting('Cap_Status_Messages', JSON.stringify(saved));
   }
@@ -377,6 +389,6 @@ function start({ client, sheet, weeks, raffle = () => null, now = Date.now }) {
 }
 
 module.exports = {
-  readStatusSettings, enabled, parseTime, boardNames, rankedNames, statusEmbed, weekView, needsView, viewPayload, reminderDue, reminderText, mayEdit, start,
+  inOrder,  readStatusSettings, enabled, parseTime, boardNames, rankedNames, statusEmbed, weekView, needsView, viewPayload, reminderDue, reminderText, mayEdit, start,
   command: command.toJSON(), MODAL_ID, DEFAULT_NEEDS
 };

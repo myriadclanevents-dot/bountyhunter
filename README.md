@@ -142,7 +142,7 @@ Entries are **manual** (since 23 Dec 2026; RSClanTrack and the Citadel Tracker b
 - The bot re-reads the channel a few seconds after any 👍 change, and every 10 minutes.
 
 **Citadel board (`caps-status.js`, ON when `Cap_Status_Channel_ID` is set):** the list then comes from **RSClanTrack**, plus
-approved screenshots (📷) for people it missed. The board shows what the citadel needs, last week's and this week's cappers;
+approved screenshots (📷) for people it missed. The board shows last week's cappers, what the citadel needs and this week's cappers, in that order;
 the raffle, Copy names and the Cappers tab all use that same list. Citadel Tracker and Adventurer's Log stay comparison only.
 The lists are picture cards (`caps-card.js`; the raffle wheel uses the same colours) with normal text and a **Post a screenshot** button below.
 Each name shows its **streak** 🔥 = weeks in a row on that list (`caps-streaks.js`), counted from the first citadel week of 2027 on (reset of about 1 January), also while the board is off.

@@ -71,6 +71,20 @@ const interaction = (extra = {}) => ({ user: { id: '55555', tag: 'x' }, member: 
     assert.equal(x.log.sent, 4);
   });
 
+  await test('board order: last week, needs, this week; older boards are swapped without reposting', async () => {
+    const raw = { Cap_Status_Channel_ID: '77777' };
+    const x = setup(raw);
+    const opts = { client: x.client, sheet: x.sheet, now: () => NOW, weeks: () => ({ live: { span, rows, final: false }, last: { span: lastSpan, rows, final: true }, readAt: NOW }) };
+    const seen = () => [...x.msgs.values()].map(m => (/Last week/.test(textOf(m.p)) ? 'last' : /This week/.test(textOf(m.p)) ? 'live' : 'needs'));
+    await c.start(opts).run();
+    assert.deepEqual(seen(), ['last', 'needs', 'live']);
+    raw.Cap_Status_Messages = JSON.stringify({ channelId: '77777', needs: 'm1', last: 'm2', live: 'm3' }); // the first version's order
+    await c.start(opts).run();
+    assert.deepEqual([seen(), x.log.sent], [['last', 'needs', 'live'], 3]);
+    assert.deepEqual(JSON.parse(raw.Cap_Status_Messages), { channelId: '77777', needs: 'm2', last: 'm1', live: 'm3' });
+    assert.deepEqual(c.inOrder({ needs: '99', live: '100' }), { needs: '99', live: '100' });
+  });
+
   await test('off: nothing posted, no DMs, the raffle keeps its own list', async () => {
     const x = setup({ Cap_Reminder_IDs: '55555' });
     const b = c.start({ client: x.client, sheet: x.sheet, now: () => NOW, weeks: () => ({ live: { span, rows, final: false }, last: null }) });
@@ -171,7 +185,7 @@ const interaction = (extra = {}) => ({ user: { id: '55555', tag: 'x' }, member: 
     assert.deepEqual(st.after(st.read(raw.Cap_Streaks)), { Auto: 1, Shot: 1 });
     raw.Cap_Status_Channel_ID = '77777';
     await b.run();
-    const [, last, live] = [...x.msgs.values()].map(m => textOf(m.p));
+    const [last, , live] = [...x.msgs.values()].map(m => textOf(m.p));
     assert.match(live, /Auto \(2 weeks in a row\)/); assert.doesNotMatch(last, /weeks in a row\)/);
   });
 
