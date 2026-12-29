@@ -52,6 +52,7 @@ function setup(raw = {}) {
     x.t = due - 60000; await x.f.tick(); assert.equal(sent(), 0);
     x.t = due + 20000; x.boot(); await x.f.tick(); await x.f.tick(); assert.equal(sent(), 1); // also after a restart
     assert.match(x.out.at(-1)[1], /haven't capped yet/);
+    assert.ok(JSON.stringify(x.out.at(-1)[2].components.map(q => q.toJSON())).includes(require('../caps').HELP_URL));
     x.boot(); await x.f.tick(); assert.equal(sent(), 1);
     x.t = due + 7 * D + 1000; x.capped = name => /Diodegro/.test(name); await x.f.tick(); assert.equal(sent(), 1); // capped: silent
     x.capped = false; x.t += 60000; await x.f.tick(); assert.equal(sent(), 1);

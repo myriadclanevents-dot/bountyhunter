@@ -23,7 +23,7 @@ const {
   SlashCommandBuilder, ActionRowBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, MessageFlags, PermissionFlagsBits,
   ContainerBuilder, TextDisplayBuilder, MediaGalleryBuilder, MediaGalleryItemBuilder, ButtonBuilder, ButtonStyle
 } = require('discord.js');
-const { resetBefore } = require('./caps');
+const { resetBefore, HELP_URL } = require('./caps');
 const streakLib = require('./caps-streaks');
 const cards = require('./caps-card');
 const { OPEN_ID: REMIND_ID } = require('./caps-remind');
@@ -232,6 +232,7 @@ function viewPayload(view, guildId = '', draw = cards) {
   const buttons = [];
   if (view.remind) buttons.push(new ButtonBuilder().setCustomId(REMIND_ID).setLabel('Remind me to cap').setEmoji('🔔').setStyle(ButtonStyle.Primary));
   if (view.button && guildId) buttons.push(new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Post a screenshot').setURL(`https://discord.com/channels/${guildId}/${view.button}`));
+  if (view.remind) buttons.push(new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Are my caps tracked?').setURL(HELP_URL));
   if (buttons.length) box.addActionRowComponents(new ActionRowBuilder().addComponents(buttons));
   return { components: [box], files, flags: MessageFlags.IsComponentsV2, allowedMentions: NO_PINGS };
 }

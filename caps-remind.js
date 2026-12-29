@@ -11,7 +11,7 @@
  * /capreminder is admin-only until Settings Cap_Player_Reminders_Open is TRUE.
  */
 const { SlashCommandBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits } = require('discord.js');
-const { resetBefore } = require('./caps');
+const { resetBefore, HELP_URL } = require('./caps');
 
 const HOUR = 3600 * 1000, WEEK = 7 * 24 * HOUR;
 const LATE = 6 * HOUR;    // the bot was off: still send up to this late
@@ -184,7 +184,8 @@ function start({ client, sheet, board, now = Date.now }) {
       for (const [id, r, capped] of send) {
         const text = capped === null ? '🔔 **Did you cap this week?** I can\'t read the cap list right now, so I can\'t check it for you.'
           : `🔔 **You haven't capped yet this week**, as far as I can see.${reset ? ` The citadel resets about ${ts(reset)} (${ts(reset, 'R')}).` : ''}\n-# Just capped? The list can run a few hours behind. I looked for "${r.n.replace(/[*_`~|]/g, '\\$&')}".`;
-        const buttons = [...(link ? [new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('See the cap list').setURL(link)] : []), stopButton()];
+        const buttons = [...(link ? [new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('See the cap list').setURL(link)] : []),
+          new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Are my caps tracked?').setURL(HELP_URL), stopButton()];
         try { const user = await client.users.fetch(id); await user.send(dm(text, buttons)); }
         catch (err) { console.warn(`⚠️ Cap reminders: could not DM ${id}: ${err.message}`); }
       }

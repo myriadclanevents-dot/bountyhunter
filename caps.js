@@ -122,6 +122,8 @@ function readState(raw) {
 
 /** The embed for a week (live or final). Title starts with CAP_TITLE. */
 const CAP_TITLE = '🏰 Citadel cappers';
+/** Clan forum post: how to check in game that your caps are tracked automatically. */
+const HELP_URL = 'https://discord.com/channels/1063782757450391644/1587491281708392742';
 /** boardId set = the cap list lives on the citadel board (RSClanTrack); this message then only lists approved screenshots. */
 function weekEmbed({ start, end = null, names, partial }, { reset = DEFAULT_RESET, boardId = '' } = {}) {
   const list = sorted(names);
@@ -137,7 +139,7 @@ function weekEmbed({ start, end = null, names, partial }, { reset = DEFAULT_RESE
   const header = boardId ? (end
     ? `**Final.** Week ${ts(span.from)} → ${ts(span.to)}.\nThe full list is in <#${boardId}>. Below: the ${list.length} approved screenshot${list.length === 1 ? '' : 's'}. The raffle draws from the full list.`
     : `The list of cappers is in <#${boardId}>. **On it? Then you don't need to post here.**\n` +
-      `Capped but not on it? Post a **screenshot** of your cap here before the reset, about ${ts(span.to)} (${ts(span.to, 'R')}). It counts once an admin gives it 👍 (a post without a screenshot gets 📷 and does not count).\n\n**Approved screenshots this week:**`)
+      `Capped but not on it? Post a **screenshot** of your cap here before the reset, about ${ts(span.to)} (${ts(span.to, 'R')}). It counts once an admin gives it 👍 (a post without a screenshot gets 📷 and does not count).\nMissing every week? [Check your in-game settings](${HELP_URL}).\n\n**Approved screenshots this week:**`)
     : end
     ? `**Final: ${count}.** Week ${ts(span.from)} → ${ts(span.to)}.`
     : `**${count} so far.** Week started ${ts(span.from)}, next reset about ${ts(span.to)} (${ts(span.to, 'R')}).\n` +
@@ -571,5 +573,5 @@ function start({ client, sheet, isAdmin, board = () => undefined, edit = async (
 
 module.exports = {
   readState, readLastWeek, weekPlan, hasScreenshot, weekEmbed, sorted, drawWinner, isEntryEmoji, entryNames,
-  weekRow, readCapSettings, copyPayload, longDate, wheelSubtitle, WHEEL_TITLE, parseResetGuess, fetchResetGuess, resetBefore, weekSpan, resetText, DEFAULT_RESET, start, command: command.toJSON(), CAP_TITLE
+  weekRow, readCapSettings, copyPayload, longDate, wheelSubtitle, WHEEL_TITLE, parseResetGuess, fetchResetGuess, resetBefore, weekSpan, resetText, DEFAULT_RESET, start, command: command.toJSON(), CAP_TITLE, HELP_URL
 };

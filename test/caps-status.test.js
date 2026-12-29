@@ -310,6 +310,9 @@ const interaction = (extra = {}) => ({ user: { id: '55555', tag: 'x' }, member: 
   await test('screenshot channel: points to the board while it is on', () => {
     const w = { start: span.from, names: ['A'] };
     assert.match(caps.weekEmbed(w, { boardId: '77777' }).description, /<#77777>/);
+    assert.ok(caps.weekEmbed(w, { boardId: '77777' }).description.includes(caps.HELP_URL));
+    const buttons = final => (textOf(c.viewPayload(c.weekView({ span, rows, final }, '9', { now: NOW }), '1')).match(/"label":"[^"]*"/g) || []).length;
+    assert.deepEqual([buttons(false), buttons(true)], [3, 0]);
     assert.match(caps.weekEmbed(w).description, /1 entry so far/);
     assert.ok(caps.weekEmbed(w, { boardId: '77777' }).title.startsWith(caps.CAP_TITLE));
   });

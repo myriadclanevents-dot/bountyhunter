@@ -145,6 +145,7 @@ Entries are **manual** (since 23 Dec 2026; RSClanTrack and the Citadel Tracker b
 approved screenshots (📷) for people it missed. The board shows last week's cappers, what the citadel needs and this week's cappers, in that order;
 the raffle, Copy names and the Cappers tab all use that same list. Citadel Tracker and Adventurer's Log stay comparison only.
 The lists are picture cards (`caps-card.js`; the raffle wheel uses the same colours) with normal text and a **Post a screenshot** button below.
+**Are my caps tracked?** (card, reminder DM and the #capping-entries message) links to the clan forum post about the in-game setting: `HELP_URL` in `caps.js`.
 Each name shows its **streak** 🔥 = weeks in a row on that list (`caps-streaks.js`), counted from the first citadel week of 2027 on (reset of about 1 January), also while the board is off.
 **Streak freeze:** a Shop row with Delivered How = `freeze`. The buyer needs a streak of 2+; it is spent by itself in the first missed week (bought before that week's reset):
 the streak stays the same (+0). A late 👍 for that week gives it back. Spent freezes are kept in `Cap_Streaks`.
