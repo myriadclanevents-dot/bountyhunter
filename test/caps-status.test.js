@@ -93,6 +93,7 @@ const interaction = (extra = {}) => ({ user: { id: '55555', tag: 'x' }, member: 
   });
 
   await test('/citadel: owner or admins only; empty = the general message', async () => {
+    assert.equal(c.command.default_member_permissions, caps.command.default_member_permissions);
     const raw = { Cap_Status_Channel_ID: '77777', Cap_Owner_IDs: '88888' };
     const x = setup(raw);
     const b = c.start({ client: x.client, sheet: x.sheet, now: () => NOW, weeks: () => ({ live: { span, rows, final: false }, last: null }) });

@@ -41,7 +41,8 @@ const DEFAULT_REMINDER = { day: 6, hour: 12, minute: 0 }; // Saturday 12:00 UTC,
 const ts = (ms, f = 'f') => `<t:${Math.floor(ms / 1000)}:${f}>`;
 
 const command = new SlashCommandBuilder()
-  .setName('citadel').setDescription('Citadel owner: write what the citadel needs (leave the form empty for "any resource helps")');
+  .setName('citadel').setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild) // hidden from everyone else
+  .setDescription('Citadel owner: write what the citadel needs (leave the form empty for "any resource helps")');
 
 /** "Saturday 12:00" (UTC, 24-hour clock) → { day, hour, minute }; empty = the default, unreadable = null. */
 function parseTime(text) {

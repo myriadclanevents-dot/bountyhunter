@@ -149,7 +149,7 @@ Each name shows its **streak** 🔥 = weeks in a row on that list (`caps-streaks
 A missed week resets it, and so does a changed RSN; weeks the bot itself did not see are skipped.
 `/caps add` and `/caps remove` (Manage Server only) put a name on the list by hand (✍️), for this week or for last week until its raffle is drawn.
 Who added what is kept in `Cap_Added` (last 8 weeks). Names from RSClanTrack or a screenshot can't be removed.
-`/citadel` (citadel owner or Manage Server) opens a form with the needs text; saved empty = a general "any resource helps" message.
+`/citadel` (only visible with Manage Server; for a citadel owner without it, add them to `Cap_Owner_IDs` **and** allow them in Server Settings → Integrations → the bot → `/citadel`) opens a form with the needs text; saved empty = a general "any resource helps" message.
 A weekly DM asks the people in `Cap_Reminder_IDs` to check the list, screenshots, raffle and needs.
 
 **Automatic comparison log (`caps-auto.js`, not used for the raffle):** every 30 minutes the bot also
