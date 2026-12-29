@@ -259,6 +259,26 @@ const interaction = (extra = {}) => ({ user: { id: '55555', tag: 'x' }, member: 
     assert.deepEqual(names(lastSpan), ['Winner']);
   });
 
+  await test('Cap Log: every add and remove once, with the admin; waits while the sheet script is old', async () => {
+    const raw = { Cap_Status_Channel_ID: '77777' };
+    const x = setup(raw);
+    // The real capLog_ of the sheet script, with an array as its tab.
+    const gs = require('fs').readFileSync(require('path').join(__dirname, '../gas/Code.gs'), 'utf8');
+    const tab = [];
+    const capLog = new Function('TABS', 'readTab_', 'appendObj_', `${gs.match(/function capLog_[\s\S]*?\n}\n/)[0]} return capLog_;`)({}, () => tab, (_, r) => tab.push(r));
+    let old = true;
+    x.sheet.saveCapLog = async rows => (old ? { ok: false, error: 'unknown action capLog' } : capLog(rows));
+    let t = NOW;
+    const mk = () => c.start({ client: x.client, sheet: x.sheet, now: () => t, weeks: () => ({ live: { span, rows, final: false }, last: null, readAt: t }) });
+    const b = mk();
+    assert.match(await b.editList({ from: span.from, name: 'Newbie', by: '5', who: '=Dio' }), /Added/);
+    t += 1000; await b.editList({ from: span.from, name: 'Newbie', by: '6', who: 'Other', remove: true });
+    assert.equal(tab.length, 0);
+    old = false;
+    await b.run(); await b.run(); await mk().run(); // also after a restart: no doubles
+    assert.deepEqual(tab.map(r => [r.action, r.player, r.admin, r.adminId, r.week]), [['added', 'Newbie', 'Dio', '5', span.from], ['removed', 'Newbie', 'Other', '6', span.from]]);
+  });
+
   await test('screenshot channel: points to the board while it is on', () => {
     const w = { start: span.from, names: ['A'] };
     assert.match(caps.weekEmbed(w, { boardId: '77777' }).description, /<#77777>/);

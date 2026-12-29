@@ -148,6 +148,16 @@ var TABS = {
     ['names', 'Names', '', 'Everyone who capped, alphabetical, separated by commas'],
     ['winners', 'Raffle Winners', '', 'Drawn with the 🎲 button or /caps draw, in order'],
     ['partial', 'Partial', '', 'TRUE = the bot started tracking mid-week (caps before that are missing)']
+  ]},
+  // Who put a name on (or took it off) the cappers list by hand: /caps add and /caps remove.
+  capLog: { name: 'Cap Log', cols: [
+    ['time', 'Time (UTC)', 'date', 'When the admin used the command'],
+    ['admin', 'Admin', 'id', 'Server name of the admin who did it'],
+    ['action', 'Action', '', 'added / removed'],
+    ['player', 'Player', 'id', 'RuneScape name as the admin typed it'],
+    ['week', 'Cap Week Start (UTC)', 'date', 'Which citadel week it was for'],
+    ['adminId', 'Admin ID', 'id', 'Discord user id of the admin'],
+    ['opId', 'Op ID', 'id', 'Unique id of this line (stops a retried write counting twice)']
   ]}
 };
 
@@ -201,6 +211,7 @@ function doPost(e) {
       case 'players': return json_(writePlayers_(p.rows || []));
       case 'goalSave': return json_(goalSave_(p));
       case 'capWeek': return json_(capWeek_(p.row || {}));
+      case 'capLog': return json_(capLog_(p.rows || []));
       default: return json_({ ok: false, error: 'unknown action ' + p.action });
     }
   } catch (err) {
@@ -588,6 +599,18 @@ function capWeek_(row) {
   return { ok: true };
 }
 
+/** Citadel cappers: adds the /caps add and remove lines that are not in the Cap Log tab yet. */
+function capLog_(rows) {
+  var seen = {};
+  readTab_(TABS.capLog).forEach(function (r) { seen[String(r.opId)] = true; });
+  rows.forEach(function (row) {
+    if (!row.opId || seen[row.opId]) return;
+    seen[row.opId] = true;
+    appendObj_(TABS.capLog, row);
+  });
+  return { ok: true };
+}
+
 function updatePurchase_(id, fields) {
   var found = findRow_(TABS.purchases, 'id', id);
   if (!found) return { ok: false, error: 'no purchase ' + id };
@@ -639,7 +662,7 @@ function setupBountyHunter() {
   addShopExtras_();
   // Bot tabs: create if missing (with their full column set).
   addWhiteboardSettings_();
-  ['submissions', 'points', 'purchases', 'players', 'goals', 'goalLog', 'cappers'].forEach(function (k) {
+  ['submissions', 'points', 'purchases', 'players', 'goals', 'goalLog', 'cappers', 'capLog'].forEach(function (k) {
     var spec = TABS[k];
     var existed = !!ss.getSheetByName(spec.name);
     var sh = sheet_(spec);

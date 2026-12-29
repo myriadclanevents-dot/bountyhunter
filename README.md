@@ -148,7 +148,7 @@ The lists are picture cards (`caps-card.js`; the raffle wheel uses the same colo
 Each name shows its **streak** 🔥 = weeks in a row on that list (`caps-streaks.js`), counted from the first citadel week of 2027 on (reset of about 1 January), also while the board is off.
 A missed week resets it, and so does a changed RSN; weeks the bot itself did not see are skipped.
 `/caps add` and `/caps remove` (Manage Server only) put a name on the list by hand (✍️), for this week or for last week until its raffle is drawn.
-Who added what is kept in `Cap_Added` (last 8 weeks). Names from RSClanTrack or a screenshot can't be removed.
+Who added or removed what is in the **Cap Log** tab (time, admin, action, player, week); the bot itself uses `Cap_Added` (last 8 weeks). Names from RSClanTrack or a screenshot can't be removed.
 `/citadel` (only visible with Manage Server; for a citadel owner without it, add them to `Cap_Owner_IDs` **and** allow them in Server Settings → Integrations → the bot → `/citadel`) opens a form with the needs text; saved empty = a general "any resource helps" message.
 A weekly DM asks the people in `Cap_Reminder_IDs` to check the list, screenshots, raffle and needs.
 

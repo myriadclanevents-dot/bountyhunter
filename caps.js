@@ -267,7 +267,7 @@ const dateText = ms => `<t:${Math.floor(ms / 1000)}:D>`;
  * { channelId, names, final, embed }: the board's list for that week (RSClanTrack + approved screenshots);
  * names = null while there is no list for that week.
  */
-/** edit({ from, name, by, remove }) → answer text: /caps add and remove, done by the citadel board. */
+/** edit({ from, name, by, who, remove }) → answer text: /caps add and remove, done by the citadel board. */
 function start({ client, sheet, isAdmin, board = () => undefined, edit = async () => 'The citadel board is switched off, so there is no list to change.' }) {
   let drawing = 0; // real draws going on: last week's list is locked
   const savedRows = new Map(); // weekId -> row last sent to the Cappers tab
@@ -520,7 +520,7 @@ function start({ client, sheet, isAdmin, board = () => undefined, edit = async (
     const week = which === 'last' ? lastWeek : state;
     if (!week) return i.editReply({ content: 'That week is not being tracked yet. Try again in a few minutes.' });
     if (which === 'last' && (drawing || week.winners.length)) return i.editReply({ content: `The raffle for last week has already been drawn${week.winners.length ? ` (${week.winners.join(', ')})` : ''}, so that list is locked. Nothing was changed.` });
-    const content = await edit({ from: week.start, name: i.options.getString('player'), by: i.user.id, remove });
+    const content = await edit({ from: week.start, name: i.options.getString('player'), by: i.user.id, who: i.member?.displayName || i.user.username || '', remove });
     run(); // brings the Cappers tab up to date
     return i.editReply({ content, allowedMentions: NO_PINGS });
   }

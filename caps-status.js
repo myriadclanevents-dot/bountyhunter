@@ -101,6 +101,11 @@ function addedNames(record, from) {
   }
   return names;
 }
+/** A line of the admin record → a row of the Cap Log tab (no leading = + - @, the sheet could read that as a formula). */
+const logRow = e => ({
+  opId: `${e.at}-${e.off ? 'removed' : 'added'}-${e.name}`, time: e.at, week: e.from, player: e.name, action: e.off ? 'removed' : 'added',
+  admin: String(e.who || '').replace(/^[=+\-@\s]+/, ''), adminId: String(e.by || '')
+});
 const withAdded = (week, record) => week && ({ ...week, rows: [...week.rows, ...addedNames(record, week.span.from).map(name => ({ name, r: false, m: false, x: true }))] });
 
 /** boardNames + streak, longest streak first. before = everyone's streak before this week. */
@@ -312,11 +317,23 @@ function start({ client, sheet, weeks: readWeeks, raffle = () => null, now = Dat
     return { channelId: s.channelId, names: boardNames(week.rows).map(n => n.name), final: week.final, embed: statusEmbed(week, s.entriesId, { winners: winnersOf(week), before: beforeOf(week), now: now() }) };
   }
 
+  const logged = new Set(); // Cap Log lines the sheet has
+  let logWarned = false;
+  /** Sends new /caps add and remove lines to the Cap Log tab; what fails is sent again on the next refresh. */
+  async function syncLog() {
+    const rows = addedRecord().map(logRow).filter(r => !logged.has(r.opId));
+    if (!rows.length || !sheet.saveCapLog) return;
+    const res = await Promise.resolve(sheet.saveCapLog(rows)).catch(err => ({ ok: false, error: err.message }));
+    if (res?.ok) { rows.forEach(r => logged.add(r.opId)); logWarned = false; return; }
+    if (!logWarned) console.error(`⚠️ Cappers list: can't write the Cap Log tab (${res?.error}). ${/unknown action/.test(res?.error || '') ? 'Paste the new gas/Code.gs into Apps Script and redeploy (Manage deployments → New version).' : 'Will retry.'}`);
+    logWarned = true;
+  }
+
   /**
    * /caps add and remove: puts a name on (or takes it off) the list of the week starting at `from`.
    * Only names added this way can be removed. Returns the answer for the admin.
    */
-  async function editList({ from, name, by, remove = false }) {
+  async function editList({ from, name, by, who = '', remove = false }) {
     if (!readStatusSettings(sheet.getRawSettings()).channelId) return 'The citadel board is switched off, so there is no list to change.';
     if (!sheet.isAvailable()) return 'The sheet is not reachable right now, so nothing was changed. Please try again later.';
     const clean = String(name).replace(/\s+/g, ' ').trim();
@@ -333,7 +350,7 @@ function start({ client, sheet, weeks: readWeeks, raffle = () => null, now = Dat
         : `**${clean}** was not added by an admin for ${label}.${mine.length ? ` Added names: ${mine.join(', ')}.` : ''}`;
     }
     const old = record;
-    record = [...addedRecord().filter(e => now() - e.from < 8 * 7 * DAY), { from, name: clean, by, at: now(), ...(remove ? { off: true } : {}) }];
+    record = [...addedRecord().filter(e => now() - e.from < 8 * 7 * DAY), { from, name: clean, by, who, at: now(), ...(remove ? { off: true } : {}) }];
     const res = await Promise.resolve(sheet.setSetting('Cap_Added', JSON.stringify(record))).catch(() => ({ ok: false }));
     if (res && res.ok === false) { record = old; return 'It could not be saved in the sheet, so nothing was changed. Please try again later.'; }
     console.log(`✍️ Cappers list: ${by} ${remove ? 'removed' : 'added'} ${clean} (week ${new Date(from).toISOString().slice(0, 10)}).`);
@@ -387,6 +404,7 @@ function start({ client, sheet, weeks: readWeeks, raffle = () => null, now = Dat
     const raw = sheet.getRawSettings();
     const s = readStatusSettings(raw);
     if (!sheet.isAvailable()) return;
+    await syncLog();
     const { live, last } = weeks();
     await trackStreaks(raw, last).catch(err => console.error(`⚠️ Citadel board: streaks failed: ${err.message}`));
     if (!s.channelId) return;
@@ -450,6 +468,6 @@ function start({ client, sheet, weeks: readWeeks, raffle = () => null, now = Dat
 }
 
 module.exports = {
-  inOrder, readAdded, addedNames, withAdded,  readStatusSettings, enabled, parseTime, boardNames, rankedNames, statusEmbed, weekView, needsView, viewPayload, reminderDue, reminderText, mayEdit, start,
+  inOrder, readAdded, addedNames, withAdded, logRow,  readStatusSettings, enabled, parseTime, boardNames, rankedNames, statusEmbed, weekView, needsView, viewPayload, reminderDue, reminderText, mayEdit, start,
   command: command.toJSON(), MODAL_ID, DEFAULT_NEEDS
 };
