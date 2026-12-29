@@ -1,0 +1,382 @@
+// Citadel status board: the public, read-only citadel page in one (announcement) channel.
+// Three bot messages that are EDITED, never reposted, so the channel stays quiet:
+//   1. what the citadel needs (the citadel owner writes it with /citadel)
+//   2. last week's cappers (final, with the raffle winners)
+//   3. this week's cappers so far
+//
+// Source of truth = RSClanTrack, plus approved screenshots (caps.js, marked 📷) for people it
+// missed. The other sources stay in the comparison log (caps-auto.js) and never count here.
+// The raffle in caps.js draws from this same list (listFor). Being on the list is the
+// player's own responsibility: missing = post a screenshot.
+//
+// The messages are picture cards (caps-card.js) with the links and reset time as normal text below.
+// Each name shows its streak: weeks in a row on this list (caps-streaks.js). Streaks are counted
+// from the first reset of 2027 on, also while the board itself is still off.
+//
+// Once a week the people in Cap_Reminder_IDs get a DM to check that it all works.
+//
+// OFF until Settings Cap_Status_Channel_ID is filled in.
+// State (bot-written): Cap_Status_Messages, Cap_Citadel_Needs, Cap_Reminder_Sent, Cap_Streaks.
+
+const {
+  SlashCommandBuilder, ActionRowBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, MessageFlags, PermissionFlagsBits,
+  ContainerBuilder, TextDisplayBuilder, MediaGalleryBuilder, MediaGalleryItemBuilder, ButtonBuilder, ButtonStyle
+} = require('discord.js');
+const { resetBefore } = require('./caps');
+const streakLib = require('./caps-streaks');
+const cards = require('./caps-card');
+
+const EVERY_MS = 5 * 60 * 1000;
+const HOUR = 3600 * 1000;
+const DAY = 24 * HOUR;
+const NO_PINGS = { parse: [] };
+const MODAL_ID = 'capstatus:needs';
+const FIELD_ID = 'text';
+const NEEDS_MAX = 2000;
+const DEFAULT_NEEDS = 'Nothing specific right now: **gather any resource you can**, everything helps the citadel.';
+const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const DEFAULT_REMINDER = { day: 6, hour: 12, minute: 0 }; // Saturday 12:00 UTC, the day after the reset
+
+const ts = (ms, f = 'f') => `<t:${Math.floor(ms / 1000)}:${f}>`;
+
+const command = new SlashCommandBuilder()
+  .setName('citadel').setDescription('Citadel owner: write what the citadel needs (leave the form empty for "any resource helps")');
+
+/** "Saturday 12:00" (UTC, 24-hour clock) → { day, hour, minute }; empty = the default, unreadable = null. */
+function parseTime(text) {
+  const s = String(text ?? '').trim();
+  if (!s) return DEFAULT_REMINDER;
+  const m = s.match(/^([a-z]+)\s+(\d{1,2}):(\d{2})(?:\s*UTC)?$/i);
+  const day = m ? DAYS.indexOf(m[1].toLowerCase()) : -1;
+  if (day < 0 || Number(m[2]) > 23 || Number(m[3]) > 59) return null;
+  return { day, hour: Number(m[2]), minute: Number(m[3]) };
+}
+
+/** Settings of the board. No channel = off. */
+function readStatusSettings(raw = {}) {
+  const str = v => String(v ?? '').trim();
+  const ids = v => [...new Set(str(v).match(/\d{5,}/g) || [])];
+  return {
+    channelId: ids(raw.Cap_Status_Channel_ID)[0] || '',
+    entriesId: ids(raw.Cap_Log_Channel_ID)[0] || '',
+    ownerIds: ids(raw.Cap_Owner_IDs),       // people and/or roles
+    reminderIds: ids(raw.Cap_Reminder_IDs), // people
+    reminderTime: parseTime(raw.Cap_Reminder_Time)
+  };
+}
+const enabled = raw => Boolean(readStatusSettings(raw).channelId);
+
+const parse = raw => { try { const v = JSON.parse(String(raw || '')); return v && typeof v === 'object' ? v : null; } catch (_) { return null; } };
+
+/**
+ * Rows of the source comparison → the list that counts: [{ name, shot }].
+ * RSClanTrack, plus approved screenshots of people it doesn't have (shot = true). A nickname like
+ * "Dio | Diodegro" is the same person as Diodegro on RSClanTrack, so nobody is listed twice.
+ */
+function boardNames(rows) {
+  const known = rows.filter(x => x.r).map(x => x.name);
+  const listed = name => known.some(n => streakLib.same(n, name));
+  return rows.filter(x => x.r || (x.m === true && !listed(x.name))).map(x => ({ name: x.name, shot: !x.r }));
+}
+
+/** boardNames + streak, longest streak first. before = everyone's streak before this week. */
+function rankedNames(rows, before = {}) {
+  return boardNames(rows).map(n => ({ ...n, streak: streakLib.lookup(before, n.name) + 1 }))
+    .sort((a, b) => b.streak - a.streak || a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
+}
+
+function listText(names, max = 3000) {
+  if (!names.length) return '*Nobody yet.*';
+  let out = '';
+  for (const [i, n] of names.entries()) {
+    const line = `${i + 1}. ${n.name}${n.shot ? ' 📷' : ''}${n.streak >= 2 ? ` 🔥 ${n.streak}` : ''}\n`;
+    if ((out + line).length > max) return `${out}… and ${names.length - i} more`;
+    out += line;
+  }
+  return out.trimEnd();
+}
+
+/** week: { span: { from, to }, rows, final } */
+function statusEmbed(week, entriesId, { winners = [], before = {}, now = Date.now() } = {}) {
+  const names = rankedNames(week.rows, before);
+  const where = entriesId ? `<#${entriesId}>` : 'the entries channel';
+  let head;
+  if (week.final) {
+    head = `**${names.length} capped.** Week ${ts(week.span.from, 'D')} → ${ts(week.span.to, 'D')}.` +
+      (winners.length ? `\n🎲 Raffle winner${winners.length === 1 ? '' : 's'}: **${winners.slice(0, 10).join(', ')}**` : '');
+  } else if (now >= week.span.to) {
+    head = `**${names.length} capped.** The week has just ended. The new list starts once RSClanTrack registers the reset, usually within a few hours.`;
+  } else {
+    head = `**${names.length} capped so far.** Next reset about ${ts(week.span.to)} (${ts(week.span.to, 'R')}).\n\n` +
+      `**Capped but not on the list?** The list comes from RSClanTrack, which can run a few hours behind and doesn't see everyone, for example if your RuneMetrics profile is private. ` +
+      `Making sure you're on the list is up to you: post a screenshot of your cap in ${where} **before the reset**.`;
+  }
+  return {
+    title: week.final ? '🏰 Last week\'s cappers' : '🏰 This week\'s cappers',
+    description: `${head}${names.some(n => n.shot) ? '\n📷 = added with a screenshot' : ''}${names.some(n => n.streak >= 2) ? '\n🔥 = weeks in a row' : ''}\n\n${listText(names)}`,
+    color: week.final ? 0x95a5a6 : 0x2ecc71
+  };
+}
+
+const DAWN = 0xffb84d, DUSK = 0x2f4d6b;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const day = ms => { const d = new Date(ms); return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`; };
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/**
+ * A week as { color, card, text, button }: what the message shows, before any drawing.
+ * before = everyone's streak before this week, risk = streaks that still need a cap this week.
+ */
+function weekView(week, entriesId, { winners = [], before = {}, risk = [], now = Date.now() } = {}) {
+  const names = rankedNames(week.rows, before);
+  const top = names[0]?.streak || 0;
+  const holders = names.filter(n => n.streak === top);
+  const facts = [];
+  if (week.final) facts.push(winners.length ? `Raffle winner${winners.length > 1 ? 's' : ''}: ${winners.join(', ')}` : 'Raffle: not drawn yet');
+  if (top >= 2) facts.push(`Longest streak: ${top} weeks, ${holders.length === 1 ? holders[0].name : `shared by ${holders.length} players`}`);
+  if (!week.final) {
+    if (!streakLib.counts(week.span.from)) facts.push('Cap streaks start counting with the first reset of 2027');
+    else if (risk.length) facts.push(`${plural(risk.length, 'streak')} still need${risk.length === 1 ? 's' : ''} a cap this week`);
+    else if (top < 2) facts.push('Cap every week to build a streak');
+  }
+  const where = entriesId ? `<#${entriesId}>` : 'the entries channel';
+  const legend = [names.some(n => n.streak >= 2) ? '🔥 weeks in a row' : '', names.some(n => n.shot) ? '📷 added with a screenshot' : ''].filter(Boolean).join(' · ');
+  const text = [];
+  if (!week.final && now >= week.span.to) text.push('**The week has just ended.** The new list starts once RSClanTrack registers the reset, usually within a few hours.');
+  else if (!week.final) {
+    text.push(`**Next reset** about ${ts(week.span.to)} (${ts(week.span.to, 'R')})`,
+      `**Capped but not on the list?** Tracking is automatic, but it can run a few hours behind and doesn't see everyone. Post a screenshot of your cap in ${where} **before the reset**. Making sure you're on the list is up to you.`);
+  }
+  if (week.final && winners.length) text.push(`🎲 Raffle: congratulations **${winners.slice(0, 10).join(', ')}**!`);
+  const { more } = cards.paginate(names);
+  if (more) text.push(`…and ${more} more.`);
+  if (legend) text.push(`-# ${legend}`);
+  return {
+    color: week.final ? DUSK : DAWN,
+    card: { title: week.final ? `${names.length} capped` : `${names.length} capped so far`, sub: `${week.final ? 'Last week' : 'This week'}, ${day(week.span.from)} - ${day(week.span.to)}`, facts, names, done: week.final },
+    text: text.join('\n'),
+    button: week.final ? '' : entriesId
+  };
+}
+
+/** needs: { text, at } or null. No text = the general message. */
+function needsView(needs) {
+  return {
+    color: DAWN, card: { title: 'The citadel needs', sub: 'Myriad clan citadel' }, button: '',
+    text: needs?.text ? `${needs.text}\n-# Updated ${ts(needs.at, 'R')}` : DEFAULT_NEEDS
+  };
+}
+
+/** A view → Discord message. If drawing fails, the same information goes in as text. */
+function viewPayload(view, guildId = '', draw = cards) {
+  const { card } = view;
+  const box = new ContainerBuilder().setAccentColor(view.color);
+  let files = [];
+  try {
+    const pics = card.names ? draw.listCards(card) : [draw.bannerCard(card)];
+    files = pics.map((attachment, i) => ({ attachment, name: `citadel-${i + 1}.png` }));
+    const all = card.names ? `: ${card.names.map(n => (n.streak >= 2 ? `${n.name} (${n.streak} weeks in a row)` : n.name)).join(', ') || 'nobody yet'}` : '';
+    const alt = `${card.sub}: ${card.title}${all}`;
+    // One gallery per picture: several in one gallery become small tiles.
+    files.forEach((f, i) => box.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
+      new MediaGalleryItemBuilder().setURL(`attachment://${f.name}`).setDescription(i ? `${card.title}, continued` : alt.length > 1000 ? `${alt.slice(0, 999)}…` : alt))));
+  } catch (err) {
+    console.warn(`⚠️ Citadel board: drawing the card failed, using text: ${err.message}`);
+    files = [];
+    const stats = card.names ? `\n${[card.sub, ...card.facts].join('\n')}\n\n${listText(card.names, 2000)}` : '';
+    box.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${card.title}${stats}`));
+  }
+  if (view.text) box.addTextDisplayComponents(new TextDisplayBuilder().setContent(view.text));
+  if (view.button && guildId) {
+    box.addActionRowComponents(new ActionRowBuilder().addComponents(new ButtonBuilder().setStyle(ButtonStyle.Link)
+      .setLabel('Post a screenshot').setURL(`https://discord.com/channels/${guildId}/${view.button}`)));
+  }
+  return { components: [box], files, flags: MessageFlags.IsComponentsV2, allowedMentions: NO_PINGS };
+}
+
+/** The scheduled reminder time that is due now, or null. Up to a day late (bot was off), never twice. */
+function reminderDue(now, time, sentFor) {
+  if (!time) return null;
+  const at = resetBefore(now, time);
+  return now - at < DAY && !(Number(sentFor) >= at) ? at : null;
+}
+
+/** The weekly check DM. */
+function reminderText({ last, live, readAt }, { winners, needs, entriesId, channelId, now }) {
+  const stale = !readAt || now - readAt > 6 * HOUR;
+  const waiting = live && now >= live.span.to;
+  const shots = last ? boardNames(last.rows).filter(n => n.shot).length : 0;
+  return [
+    '🏰 **Weekly citadel check**',
+    stale ? `⚠️ RSClanTrack could not be read ${readAt ? `since ${ts(readAt, 'R')}` : 'since the bot started'}, so the list may be out of date.` : `✅ RSClanTrack was last read ${ts(readAt, 'R')}.`,
+    waiting ? '⚠️ RSClanTrack has not registered the reset yet, so last week\'s list is not final. Wait with the raffle.'
+      : last ? `✅ Last week's list is final: **${boardNames(last.rows).length}** cappers${shots ? `, ${shots} of them by screenshot` : ''}.` : '⚠️ There is no finished week yet.',
+    '',
+    '**Please check:**',
+    `1. Does the list in <#${channelId}> look right?`,
+    `2. Are there screenshots${entriesId ? ` in <#${entriesId}>` : ''} still waiting for a 👍? Do this before the raffle.`,
+    winners.length ? `3. Raffle: already drawn (${winners.join(', ')}).` : '3. Raffle: not drawn yet. An admin can draw it with `/caps draw`.',
+    needs?.text ? `4. What the citadel needs was last updated ${ts(needs.at, 'R')}. Still right? The citadel owner can change it with \`/citadel\`.`
+      : '4. No specific citadel needs are set, so the board says any resource helps. The citadel owner can change it with `/citadel`.'
+  ].join('\n');
+}
+
+/** May this person write the "needs" text? Manage Server, or listed (person or role) in Cap_Owner_IDs. */
+function mayEdit(i, ownerIds) {
+  if (i.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) return true;
+  if (ownerIds.includes(String(i.user.id))) return true;
+  const roles = i.member?.roles?.cache ? [...i.member.roles.cache.keys()] : Array.isArray(i.member?.roles) ? i.member.roles : [];
+  return roles.some(r => ownerIds.includes(String(r)));
+}
+
+/**
+ * weeks() → { live, last, readAt } from caps-auto.js; live/last = { span, rows, final } or null.
+ * raffle() → caps.js' last finished week ({ start, winners }) or null.
+ */
+function start({ client, sheet, weeks, raffle = () => null, now = Date.now }) {
+  let saved;            // { channelId, needs, last, live } = message ids
+  let running = null;
+  let again = false;
+  let timeWarned = '';
+  let streaks;          // caps-streaks.js state; undefined = not read yet
+  let streaksSaved = '';
+  const shown = new Map(); // message id -> what it shows (skip edits that change nothing)
+
+  const winnersOf = week => { const r = raffle(); return week && r && Math.abs(r.start - week.span.from) < DAY ? r.winners || [] : []; };
+
+  /** Everyone's streak before that week (last week: before it; this week: including last week). */
+  const beforeOf = week => (week?.final ? streaks?.base : streakLib.after(streaks)) || {};
+
+  /** Keeps the streaks up to date with last week's list (late screenshots included). */
+  async function trackStreaks(raw, last) {
+    if (streaks === undefined) { streaks = streakLib.read(raw.Cap_Streaks); streaksSaved = streaks ? JSON.stringify(streaks) : ''; }
+    if (!last?.final) return;
+    streaks = streakLib.update(streaks, { from: last.span.from, names: boardNames(last.rows).map(n => n.name) });
+    if (!streaks) return; // nothing to count before 2027
+    const text = JSON.stringify(streaks);
+    if (text === streaksSaved) return;
+    const res = await sheet.setSetting('Cap_Streaks', text);
+    if (res && res.ok === false) console.warn('⚠️ Citadel board: could not save the streaks, trying again in 5 minutes.');
+    else streaksSaved = text;
+  }
+
+  /** The list that counts for the week starting at `start`. undefined = board off. */
+  function listFor({ start: from }) {
+    const s = readStatusSettings(sheet.getRawSettings());
+    if (!s.channelId) return undefined;
+    const { live, last } = weeks();
+    const week = [last, live].find(w => w && Math.abs(w.span.from - from) < DAY);
+    if (!week) return { channelId: s.channelId, names: null, final: false, embed: null };
+    return { channelId: s.channelId, names: boardNames(week.rows).map(n => n.name), final: week.final, embed: statusEmbed(week, s.entriesId, { winners: winnersOf(week), before: beforeOf(week), now: now() }) };
+  }
+
+  /** Edits the message, or posts it if it is really gone. Returns its id ('' = could not). */
+  async function show(channel, id, view) {
+    const text = JSON.stringify(view);
+    if (id && shown.get(id) === text) return id;
+    try {
+      const payload = viewPayload(view, channel.guild?.id);
+      if (id) {
+        const msg = await channel.messages.fetch(id).catch(err => { if (err.code === 10008) return null; throw err; });
+        if (msg) { await msg.edit({ ...payload, attachments: [] }); shown.set(id, text); return id; }
+      }
+      const sent = await channel.send(payload);
+      shown.set(sent.id, text);
+      return sent.id;
+    } catch (err) {
+      console.error(`⚠️ Citadel board: can't update a message in Cap_Status_Channel_ID (needs View Channel, Send Messages, Attach Files, Read Message History): ${err.message}`);
+      return id || '';
+    }
+  }
+
+  async function remind(s, raw) {
+    if (!s.reminderIds.length) return;
+    if (!s.reminderTime) {
+      const bad = String(raw.Cap_Reminder_Time);
+      if (timeWarned !== bad) { timeWarned = bad; console.error(`⚠️ Citadel reminder: can't read Cap_Reminder_Time "${bad}" (write it like "Saturday 12:00", UTC). No reminders until it is fixed.`); }
+      return;
+    }
+    const t = now();
+    const due = reminderDue(t, s.reminderTime, raw.Cap_Reminder_Sent);
+    if (!due) return;
+    const all = weeks();
+    if (!all.live && t - due < HOUR) return; // just started: give the first read a chance
+    // Saved first: better one missed DM than the same DM every 5 minutes.
+    const res = await sheet.setSetting('Cap_Reminder_Sent', String(due));
+    if (res && res.ok === false) console.warn('⚠️ Citadel reminder: could not save that it was sent; it may come again after a restart.');
+    const text = reminderText(all, { winners: winnersOf(all.last), needs: parse(raw.Cap_Citadel_Needs), entriesId: s.entriesId, channelId: s.channelId, now: t });
+    for (const id of s.reminderIds) {
+      try { const user = await client.users.fetch(id); await user.send({ content: text, allowedMentions: NO_PINGS }); }
+      catch (err) { console.error(`⚠️ Citadel reminder: could not DM ${id} (are their DMs closed?): ${err.message}`); }
+    }
+  }
+
+  async function refresh() {
+    const raw = sheet.getRawSettings();
+    const s = readStatusSettings(raw);
+    if (!sheet.isAvailable()) return;
+    const { live, last } = weeks();
+    await trackStreaks(raw, last).catch(err => console.error(`⚠️ Citadel board: streaks failed: ${err.message}`));
+    if (!s.channelId) return;
+    await remind(s, raw).catch(err => console.error(`⚠️ Citadel reminder failed: ${err.message}`));
+    const channel = await client.channels.fetch(s.channelId).catch(() => null);
+    if (!channel?.send) { console.error('⚠️ Citadel board: the bot cannot see Cap_Status_Channel_ID.'); return; }
+    if (!saved) saved = parse(raw.Cap_Status_Messages) || {};
+    if (saved.channelId !== s.channelId) saved = { channelId: s.channelId };
+    const before = JSON.stringify(saved);
+    // The first time, wait for the lists, so the three messages are posted in the right order.
+    if (!saved.needs && !live) return;
+    saved.needs = await show(channel, saved.needs, needsView(parse(raw.Cap_Citadel_Needs)));
+    if (last) saved.last = await show(channel, saved.last, weekView(last, s.entriesId, { winners: winnersOf(last), before: beforeOf(last), now: now() }));
+    if (live) saved.live = await show(channel, saved.live, weekView(live, s.entriesId, { before: beforeOf(live), risk: streakLib.atRisk(streaks, boardNames(live.rows).map(n => n.name)), now: now() }));
+    if (JSON.stringify(saved) !== before) await sheet.setSetting('Cap_Status_Messages', JSON.stringify(saved));
+  }
+
+  /** One refresh at a time; a call during a refresh runs once more afterwards. */
+  function run() {
+    if (running) { again = true; return running; }
+    running = (async () => {
+      do { again = false; await refresh().catch(err => console.error(`❌ Citadel board failed: ${err.message}`)); } while (again);
+    })().finally(() => { running = null; });
+    return running;
+  }
+
+  /** /citadel and its form. Returns true if the interaction was ours. */
+  async function handle(i) {
+    const slash = i.isChatInputCommand() && i.commandName === 'citadel';
+    const form = i.isModalSubmit() && i.customId === MODAL_ID;
+    if (!slash && !form) return false;
+    const raw = sheet.getRawSettings();
+    const s = readStatusSettings(raw);
+    const refuse = content => i.reply({ content, flags: MessageFlags.Ephemeral });
+    if (!s.channelId) { await refuse('The citadel board is switched off.'); return true; }
+    if (!mayEdit(i, s.ownerIds)) { await refuse('Only the citadel owner and admins can change this.'); return true; }
+    if (slash) {
+      const input = new TextInputBuilder().setCustomId(FIELD_ID).setLabel('Needs / next tier (empty = any resource)')
+        .setStyle(TextInputStyle.Paragraph).setMaxLength(NEEDS_MAX).setRequired(false);
+      const current = parse(raw.Cap_Citadel_Needs)?.text;
+      if (current) input.setValue(String(current).slice(0, NEEDS_MAX));
+      await i.showModal(new ModalBuilder().setCustomId(MODAL_ID).setTitle('What the citadel needs').addComponents(new ActionRowBuilder().addComponents(input)));
+      return true;
+    }
+    await i.deferReply({ flags: MessageFlags.Ephemeral });
+    const needs = { text: i.fields.getTextInputValue(FIELD_ID).trim(), by: i.user.id, at: now() };
+    let stored = true;
+    await sheet.setSetting('Cap_Citadel_Needs', JSON.stringify(needs)).then(r => { if (r && r.ok === false) stored = false; }).catch(() => { stored = false; });
+    await run();
+    await i.editReply({ content: !stored ? 'It could not be saved in the sheet, so it may be lost when the bot restarts. Please try again later.'
+      : needs.text ? `Saved. It shows in <#${s.channelId}>.` : `Saved. <#${s.channelId}> now says any resource helps.` });
+    return true;
+  }
+
+  const s = readStatusSettings(sheet.getRawSettings());
+  console.log(`🧱 Citadel board: ${s.channelId ? `ON (channel ${s.channelId}, ${s.reminderIds.length} people get the weekly DM)` : 'OFF (Settings: Cap_Status_Channel_ID is empty)'}.`);
+  setTimeout(run, 2 * 60 * 1000); // after the first read of the sources
+  setInterval(run, EVERY_MS);
+  return { run, handle, listFor };
+}
+
+module.exports = {
+  readStatusSettings, enabled, parseTime, boardNames, rankedNames, statusEmbed, weekView, needsView, viewPayload, reminderDue, reminderText, mayEdit, start,
+  command: command.toJSON(), MODAL_ID, DEFAULT_NEEDS
+};

@@ -10,6 +10,9 @@
 // channel every 10 minutes and a few seconds after any 👍 is added or removed.
 // At the reset the list becomes "Final" with the 🎲 Draw winner button.
 //
+// With the citadel board on (caps-status.js) the raffle draws from the board's list instead:
+// RSClanTrack + the approved entries of this channel.
+//
 // State is kept in the Settings tab (Cap_Week_State, Cap_Last_Week, written by the bot).
 
 const SITE = 'https://rsclantrack.com';
@@ -119,7 +122,8 @@ function readState(raw) {
 
 /** The embed for a week (live or final). Title starts with CAP_TITLE. */
 const CAP_TITLE = '🏰 Citadel cappers';
-function weekEmbed({ start, end = null, names, partial }, { reset = DEFAULT_RESET } = {}) {
+/** boardId set = the cap list lives on the citadel board (RSClanTrack); this message then only lists approved screenshots. */
+function weekEmbed({ start, end = null, names, partial }, { reset = DEFAULT_RESET, boardId = '' } = {}) {
   const list = sorted(names);
   let body = list.length ? list.map((n, i) => `${i + 1}. ${n}`).join('\n') : '*No entries yet.*';
   if (body.length > 3600) {
@@ -130,15 +134,19 @@ function weekEmbed({ start, end = null, names, partial }, { reset = DEFAULT_RESE
   const ts = (ms, f = 'f') => `<t:${Math.floor(ms / 1000)}:${f}>`;
   const span = weekSpan({ start, end, partial }, reset);
   const count = `${list.length} entr${list.length === 1 ? 'y' : 'ies'}`;
-  const header = end
+  const header = boardId ? (end
+    ? `**Final.** Week ${ts(span.from)} → ${ts(span.to)}.\nThe full list is in <#${boardId}>. Below: the ${list.length} approved screenshot${list.length === 1 ? '' : 's'}. The raffle draws from the full list.`
+    : `The list of cappers is in <#${boardId}>. **On it? Then you don't need to post here.**\n` +
+      `Capped but not on it? Post a **screenshot** of your cap here before the reset, about ${ts(span.to)} (${ts(span.to, 'R')}). It counts once an admin gives it 👍 (a post without a screenshot gets 📷 and does not count).\n\n**Approved screenshots this week:**`)
+    : end
     ? `**Final: ${count}.** Week ${ts(span.from)} → ${ts(span.to)}.`
     : `**${count} so far.** Week started ${ts(span.from)}, next reset about ${ts(span.to)} (${ts(span.to, 'R')}).\n` +
       'Capped this week? Post a **screenshot** of your cap in this channel. It counts once an admin gives it 👍 (a post without a screenshot gets 📷 and does not count).';
   const note = partial ? `\n*The bot started tracking in the middle of this week (${ts(start)}): anyone who capped before then may be missing.*` : '';
   return {
-    title: `${CAP_TITLE}${end ? ' (final)' : ' (this week)'}`,
+    title: `${CAP_TITLE}${boardId ? ' · screenshots' : ''}${end ? ' (final)' : ' (this week)'}`,
     description: `${header}${note}\n\n${body}`,
-    color: end ? 0x2ecc71 : 0x3498db,
+    color: end ? 0x2f4d6b : 0xffb84d,
     footer: { text: `One entry per person per week, counted in the week it is posted · reset ${resetText(reset)}` }
   };
 }
@@ -157,7 +165,7 @@ function readLastWeek(raw) {
   try {
     const w = JSON.parse(String(raw || ''));
     if (w && Array.isArray(w.names) && Number.isFinite(w.start)) {
-      return { start: w.start, end: Number(w.end) || null, names: w.names.map(String), messageId: String(w.messageId || ''), winners: Array.isArray(w.winners) ? w.winners.map(String) : [], partial: Boolean(w.partial), ...(w.v === 2 ? { v: 2 } : {}) };
+      return { start: w.start, end: Number(w.end) || null, names: w.names.map(String), messageId: String(w.messageId || ''), winners: Array.isArray(w.winners) ? w.winners.map(String) : [], partial: Boolean(w.partial), ...(w.v === 2 ? { v: 2 } : {}), ...(w.channelId ? { channelId: String(w.channelId) } : {}) };
     }
   } catch (_) { /* none */ }
   return null;
@@ -222,7 +230,7 @@ function wheelFile(left, winner, header = {}) {
 const command = new SlashCommandBuilder()
   .setName('caps').setDescription('ADMIN: weekly citadel cappers (raffle)')
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
-  .addSubcommand(c => c.setName('list').setDescription('This week\'s approved entries (re-reads the channel now)'))
+  .addSubcommand(c => c.setName('list').setDescription('This week\'s list (re-reads the screenshots now)'))
   .addSubcommand(c => c.setName('draw').setDescription('Draw a raffle winner (posted in the cappers channel)')
     .addStringOption(o => o.setName('week').setDescription('Which week (default: the last finished week)')
       .addChoices({ name: 'Last finished week', value: 'last' }, { name: 'This week so far (test, not counted)', value: 'this' })));
@@ -246,7 +254,17 @@ function copyPayload(names) {
 const dateText = ms => `<t:${Math.floor(ms / 1000)}:D>`;
 
 /** isAdmin(guild, userId) → Promise<boolean>: who may approve an entry with 👍. */
-function start({ client, sheet, isAdmin }) {
+/**
+ * board(week) → undefined while the citadel board is off (the raffle then uses the 👍 entries only), else
+ * { channelId, names, final, embed }: the board's list for that week (RSClanTrack + approved screenshots);
+ * names = null while there is no list for that week.
+ */
+function start({ client, sheet, isAdmin, board = () => undefined }) {
+  const savedRows = new Map(); // weekId -> row last sent to the Cappers tab
+  let shownBoard = null;       // board channel the messages were last written for
+  /** The names that count for a week: the board's list when it is on (null = not known yet), else the 👍 entries. */
+  const listOf = week => { const b = board(week); return b ? b.names : week.names; };
+  const rowOf = (week, status) => { const names = listOf(week); return names && weekRow({ ...week, names }, status); };
   let state;           // undefined = not read from Settings yet
   let lastWeek;        // undefined = not read yet
   let running = false;
@@ -267,7 +285,7 @@ function start({ client, sheet, isAdmin }) {
 
   /** Saves week rows in the Cappers tab; anything that fails is tried again next run. */
   async function saveRows(rows) {
-    for (const r of rows) unsaved.set(r.weekId, r);
+    for (const r of rows.filter(Boolean)) { unsaved.set(r.weekId, r); savedRows.set(r.weekId, JSON.stringify(r)); }
     for (const [id, r] of [...unsaved]) {
       const res = await sheet.saveCapWeek(r);
       if (res.ok) { unsaved.delete(id); continue; }
@@ -341,6 +359,12 @@ function start({ client, sheet, isAdmin }) {
   async function run() {
     const s = readCapSettings(sheet.getRawSettings());
     if (!s.channelId) return 'the cappers log is off (Settings: Cap_Log_Channel_ID is empty)';
+    // The entries channel and the board channel are two different ones. Reading the board for screenshots would empty the list.
+    if (s.channelId === (String(sheet.getRawSettings().Cap_Status_Channel_ID ?? '').match(/\d{5,}/) || [])[0]) {
+      const problem = 'Cap_Log_Channel_ID and Cap_Status_Channel_ID are the same channel. Cap_Log_Channel_ID must be the channel where players post screenshots';
+      console.error(`⚠️ Cappers log: ${problem}.`);
+      return problem;
+    }
     if (!sheet.isAvailable()) return 'the sheet is not reachable right now';
     if (running) { again = true; return ''; }
     running = true;
@@ -351,12 +375,14 @@ function start({ client, sheet, isAdmin }) {
       if (!channel?.send || !channel.messages) { console.error('⚠️ Cappers log: the bot cannot see or post in Cap_Log_Channel_ID.'); return 'the bot cannot see or post in Cap_Log_Channel_ID'; }
       const t = Date.now();
       const plan = weekPlan(state, t, reset);
+      const boardId = board({ start: plan.start })?.channelId || '';
+      if (boardId !== shownBoard) { shownBoard = boardId; fixedOnce = false; } // board switched on/off: rewrite the messages
       let justFinished = false;
 
       if (state && plan.finish) {
         const f = { ...state, end: plan.finish.end, names: await scanWeek(channel, state.start, plan.finish.end) };
         const files = f.names.length > 60 ? [{ attachment: Buffer.from(sorted(f.names).join('\n'), 'utf8'), name: 'cappers.txt' }] : [];
-        const payload = { embeds: [weekEmbed(f, { reset })], files, components: [drawRow()], allowedMentions: NO_PINGS };
+        const payload = { embeds: [weekEmbed(f, { reset, boardId })], files, components: [drawRow()], allowedMentions: NO_PINGS };
         const old = f.messageId ? await channel.messages.fetch(f.messageId).catch(() => null) : null;
         let finalMsg = old;
         if (old) await old.edit(payload).catch(err => console.error(`⚠️ Cappers log: final edit failed: ${err.message}`));
@@ -364,23 +390,25 @@ function start({ client, sheet, isAdmin }) {
         // Pinned: this week + the last finished week (with its draw button). The week before that is unpinned.
         await pin(finalMsg, true);
         if (lastWeek?.messageId) await pin(await channel.messages.fetch(lastWeek.messageId).catch(() => null), false);
-        lastWeek = { v: 2, start: f.start, end: f.end, names: f.names, messageId: finalMsg?.id || '', winners: [], partial: false };
+        lastWeek = { v: 2, start: f.start, end: f.end, names: f.names, messageId: finalMsg?.id || '', winners: [], partial: false, channelId: s.channelId };
         await sheet.setSetting('Cap_Last_Week', JSON.stringify(lastWeek));
-        await saveRows([weekRow(lastWeek, 'final')]);
+        await saveRows([rowOf(lastWeek, 'final')]);
         console.log(`🏰 Citadel week finished: ${f.names.length} entries.`);
         state = null;
         justFinished = true;
       }
 
       // A late 👍 on last week's entry (up to 3 days after the reset) still counts for last week.
-      if (!justFinished && lastWeek?.v === 2 && lastWeek.end && t - lastWeek.end < 3 * DAY) {
+      // Also re-read once when Cap_Log_Channel_ID has changed since: the saved list came from another channel.
+      const moved = lastWeek?.channelId !== s.channelId;
+      if (!justFinished && lastWeek?.v === 2 && lastWeek.end && (moved || t - lastWeek.end < 3 * DAY)) {
         const names = await scanWeek(channel, lastWeek.start, lastWeek.end);
-        if (!sameNames(names, lastWeek.names) || !fixedOnce) {
+        if (!sameNames(names, lastWeek.names) || !fixedOnce || moved) {
           const changedNames = !sameNames(names, lastWeek.names);
-          lastWeek = { ...lastWeek, names };
+          lastWeek = { ...lastWeek, names, channelId: s.channelId };
           const m = lastWeek.messageId ? await channel.messages.fetch(lastWeek.messageId).catch(() => null) : null;
-          if (m) await m.edit({ embeds: [weekEmbed(lastWeek, { reset })], components: [drawRow()] }).catch(() => {});
-          if (changedNames) { await sheet.setSetting('Cap_Last_Week', JSON.stringify(lastWeek)); await saveRows([weekRow(lastWeek, 'final')]); }
+          if (m) await m.edit({ embeds: [weekEmbed(lastWeek, { reset, boardId })], components: [drawRow()] }).catch(() => {});
+          if (changedNames || moved) { await sheet.setSetting('Cap_Last_Week', JSON.stringify(lastWeek)); await saveRows([rowOf(lastWeek, 'final')]); }
         }
       }
 
@@ -388,7 +416,7 @@ function start({ client, sheet, isAdmin }) {
       const prev = state;
       state = { v: 2, start: plan.start, names, messageId: prev?.messageId || '', partial: false };
       let changed = !prev || prev.start !== state.start || !sameNames(prev.names, names);
-      const live = { embeds: [weekEmbed(state, { reset })], components: [liveRow()], allowedMentions: NO_PINGS };
+      const live = { embeds: [weekEmbed(state, { reset, boardId })], components: [liveRow()], allowedMentions: NO_PINGS };
       const msg = state.messageId ? await channel.messages.fetch(state.messageId).catch(() => null) : null;
       if (msg) {
         if (changed || !fixedOnce) await msg.edit(live).catch(err => console.error(`⚠️ Cappers log: edit failed: ${err.message}`));
@@ -401,8 +429,13 @@ function start({ client, sheet, isAdmin }) {
       if (changed || !savedOnce) {
         savedOnce = true;
         await sheet.setSetting('Cap_Week_State', JSON.stringify(state));
-        await saveRows([weekRow(state, 'live')]);
+        await saveRows([rowOf(state, 'live')]);
       } else if (unsaved.size) await saveRows([]);
+      if (boardId) { // RSClanTrack adds names on its own: keep the Cappers tab up to date with the board
+        const rows = [rowOf(state, 'live'), ...(lastWeek?.v === 2 ? [rowOf(lastWeek, 'final')] : [])];
+        const stale = rows.filter(r => r && savedRows.get(r.weekId) !== JSON.stringify(r));
+        if (stale.length) await saveRows(stale);
+      }
       return '';
     } catch (err) {
       console.error(`❌ Cappers log failed: ${err.message}`);
@@ -436,8 +469,15 @@ function start({ client, sheet, isAdmin }) {
     const week = which === 'this' ? state : lastWeek;
     if (!week) return i.editReply({ content: which === 'this' ? 'No week is being tracked yet.' : 'No week has finished yet. Use **This week so far**, or wait for the week to end.' });
     const winners = which === 'this' ? [] : week.winners;
-    const pick = drawWinner(week.names, winners);
-    if (!pick) return i.editReply({ content: week.names.length ? 'Everyone on that list has already won a draw.' : 'Nobody entered that week, so there is nobody to draw.' });
+    const list = board(week);
+    if (list && (!list.names || (which !== 'this' && !list.final))) {
+      return i.editReply({ content: which === 'this'
+        ? 'RSClanTrack has not started this week\'s list yet. Try again in a few hours.'
+        : 'Last week\'s list is not final yet: RSClanTrack still has to register the reset. Try again in a few hours. Nothing was drawn.' });
+    }
+    const names = listOf(week);
+    const pick = drawWinner(names, winners);
+    if (!pick) return i.editReply({ content: names.length ? 'Everyone on that list has already won a draw.' : 'Nobody entered that week, so there is nobody to draw.' });
     const n = winners.length + 1;
     const span = weekSpan(week, reset);
     const label = which === 'this' ? `this week so far (started ${dateText(span.from)})` : `week ${dateText(span.from)} → ${dateText(span.to)}`;
@@ -456,7 +496,7 @@ function start({ client, sheet, isAdmin }) {
     if (which !== 'this') {
       lastWeek = { ...lastWeek, winners: [...winners, pick.winner] };
       await sheet.setSetting('Cap_Last_Week', JSON.stringify(lastWeek));
-      await saveRows([weekRow(lastWeek, 'final')]);
+      await saveRows([rowOf(lastWeek, 'final')]);
     }
     console.log(`🎲 Cappers raffle: ${pick.winner} (draw ${n}, ${pick.pool} in the pool) by ${i.user.tag}.`);
     return i.editReply({ content: posted ? `Done: **${pick.winner}**. Posted in <#${s.channelId}>.` : `**${pick.winner}** (could not post it in the channel, so note it down).` });
@@ -474,8 +514,10 @@ function start({ client, sheet, isAdmin }) {
       if (i.customId === COPY_ID) {
         const week = state?.messageId === i.message.id ? state : lastWeek?.messageId === i.message.id ? lastWeek : null;
         if (!week) { await i.editReply({ content: 'That is an older week; the bot only keeps this week and the last finished one. The names are in the message above.' }); return true; }
-        if (!week.names.length) { await i.editReply({ content: 'Nobody on that list yet.' }); return true; }
-        await i.editReply(copyPayload(week.names));
+        const names = listOf(week);
+        if (!names) { await i.editReply({ content: 'The list for that week has not been read from RSClanTrack yet. Try again later.' }); return true; }
+        if (!names.length) { await i.editReply({ content: 'Nobody on that list yet.' }); return true; }
+        await i.editReply(copyPayload(names));
         return true;
       }
       if (i.customId === TEST_ID) { await draw(i, 'this'); return true; }
@@ -490,8 +532,8 @@ function start({ client, sheet, isAdmin }) {
     const problem = await run();
     loadSaved();
     if (!state) { await i.editReply({ content: `Nothing tracked yet${problem ? `: ${problem}` : '.'}` }); return true; }
-    const embed = weekEmbed(state, { reset });
-    const extra = [problem ? `⚠️ ${problem} (showing the last saved list).` : '', lastWeek ? `Last finished week: ${lastWeek.names.length} entries${lastWeek.winners.length ? `, winners so far: ${lastWeek.winners.join(', ')}` : ''}.` : ''].filter(Boolean).join('\n');
+    const embed = board(state)?.embed || weekEmbed(state, { reset, boardId: board(state)?.channelId });
+    const extra = [problem ? `⚠️ ${problem} (showing the last saved list).` : '', lastWeek ? `Last finished week: ${listOf(lastWeek)?.length ?? 'unknown number of'} entries${lastWeek.winners.length ? `, winners so far: ${lastWeek.winners.join(', ')}` : ''}.` : ''].filter(Boolean).join('\n');
     await i.editReply({ content: extra || undefined, embeds: [embed] });
     return true;
   }

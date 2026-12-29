@@ -141,6 +141,15 @@ Entries are **manual** (since 23 Dec 2026; RSClanTrack and the Citadel Tracker b
 - A 👍 given up to 3 days after the reset on an entry from last week still counts for last week.
 - The bot re-reads the channel a few seconds after any 👍 change, and every 10 minutes.
 
+**Citadel board (`caps-status.js`, ON when `Cap_Status_Channel_ID` is set):** the list then comes from **RSClanTrack**, plus
+approved screenshots (📷) for people it missed. The board shows what the citadel needs, last week's and this week's cappers;
+the raffle, Copy names and the Cappers tab all use that same list. Citadel Tracker and Adventurer's Log stay comparison only.
+The lists are picture cards (`caps-card.js`; the raffle wheel uses the same colours) with normal text and a **Post a screenshot** button below.
+Each name shows its **streak** 🔥 = weeks in a row on that list (`caps-streaks.js`), counted from the first citadel week of 2027 on (reset of about 1 January), also while the board is off.
+A missed week resets it, and so does a changed RSN; weeks the bot itself did not see are skipped.
+`/citadel` (citadel owner or Manage Server) opens a form with the needs text; saved empty = a general "any resource helps" message.
+A weekly DM asks the people in `Cap_Reminder_IDs` to check the list, screenshots, raffle and needs.
+
 **Automatic comparison log (`caps-auto.js`, not used for the raffle):** every 30 minutes the bot also
 reads RSClanTrack's roster and the Citadel Tracker bot, and keeps one message per week in
 `Cap_Auto_Channel_ID` (default the old admin channel `1582649847310327930`, `off` = disabled) listing every
@@ -171,6 +180,11 @@ click again for a 2nd / 3rd prize.
 | Setting | Value |
 |---|---|
 | `Cap_Log_Channel_ID` | The cappers channel: entries AND the bot's list / wheel / winners (right-click the channel → Copy Channel ID). **Empty = feature OFF.** |
+| `Cap_Status_Channel_ID` | The citadel board channel. **Empty = board OFF** (raffle uses 👍 screenshots only). Needs `Cap_Auto_Channel_ID` not `off`. The bot needs View Channel, Send Messages, Attach Files and Read Message History there. Must be a different channel than `Cap_Log_Channel_ID` (where players post screenshots). |
+| `Cap_Owner_IDs` | Citadel owner(s): people and/or roles (IDs, comma separated) who may use `/citadel`, besides Manage Server. |
+| `Cap_Reminder_IDs` | People (user IDs, comma separated) who get the weekly check DM. Empty = no DMs. |
+| `Cap_Reminder_Time` | Day and time of that DM, 24-hour clock, **UTC**, e.g. `Saturday 12:00` (the default). |
+| `Cap_Status_Messages`, `Cap_Citadel_Needs`, `Cap_Reminder_Sent`, `Cap_Streaks` | Written by the bot. Don't edit. |
 | `Cap_RSClanTrack_Clan_ID` | The number in the RSClanTrack clan URL, only used to read the weekly reset time. Optional, default `3313` (Myriad). |
 | `Cap_Week_State` | Written by the bot (this week's list). Don't edit; delete the value to start fresh. |
 | `Cap_Last_Week` | Written by the bot (last finished week + its raffle winners). Don't edit. |

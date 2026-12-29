@@ -1,0 +1,214 @@
+const assert = require('node:assert/strict');
+const c = require('../caps-status');
+const caps = require('../caps');
+const st = require('../caps-streaks');
+const cards = require('../caps-card');
+const textOf = p => JSON.stringify(p.components.map(x => x.toJSON()));
+
+let passed = 0;
+const test = async (name, fn) => {
+  try { await fn(); passed++; } catch (err) { console.error(`✗ ${name}`); throw err; }
+};
+const H = 3600 * 1000;
+const row = (name, r, t, a, m) => ({ name, r, t, a, m });
+const span = { from: Date.UTC(2026, 11, 25, 21, 57), to: Date.UTC(2027, 0, 1, 21, 57) };
+const lastSpan = { from: span.from - 7 * 24 * H, to: span.from };
+const NOW = Date.UTC(2026, 11, 26, 13); // Saturday
+const rows = [row('Auto', true, false, null, false), row('Shot', false, false, null, true), row('TrackerOnly', false, true, true, false)];
+
+/** Fake Discord + sheet. */
+function setup(raw) {
+  const msgs = new Map(); let n = 0; const log = { sent: 0, edits: 0 }; const ctl = { fetchError: null }; const dms = [];
+  const channel = {
+    messages: { fetch: async id => { if (ctl.fetchError) throw ctl.fetchError; const m = msgs.get(id); if (!m) throw Object.assign(new Error('Unknown Message'), { code: 10008 }); return m; } },
+    send: async p => { const m = { id: `m${++n}`, p, edit: async q => { m.p = q; log.edits++; } }; msgs.set(m.id, m); log.sent++; return m; }
+  };
+  const sheet = { getRawSettings: () => raw, isAvailable: () => true, setSetting: async (k, v) => { raw[k] = v; return { ok: true }; }, saveCapWeek: async () => ({ ok: true }) };
+  const users = { fetch: async id => ({ send: async p => { if (id === '66666') throw new Error('closed'); dms.push([id, p.content]); } }) };
+  return { msgs, log, ctl, sheet, dms, client: { channels: { fetch: async () => channel }, users, on() {} } };
+}
+const interaction = (extra = {}) => ({ user: { id: '55555', tag: 'x' }, member: { roles: [] }, isButton: () => false, isChatInputCommand: () => false, isModalSubmit: () => false, replies: [], async reply(p) { this.replies.push(p.content); }, async deferReply() {}, async editReply(p) { this.replies.push(p.content); return p; }, ...extra });
+
+(async () => {
+  await test('settings: off by default; reminder time in UTC', () => {
+    assert.equal(c.enabled({}), false);
+    assert.deepEqual(c.readStatusSettings({ Cap_Owner_IDs: '11111, 22222' }).ownerIds, ['11111', '22222']);
+    assert.deepEqual(c.parseTime('sunday 9:30 UTC'), { day: 0, hour: 9, minute: 30 });
+    assert.deepEqual(c.parseTime(''), { day: 6, hour: 12, minute: 0 });
+    assert.equal(c.parseTime('Someday 25:00'), null);
+  });
+
+  await test('list: RSClanTrack + screenshots only, other sources never count, nobody twice', () => {
+    assert.deepEqual(c.boardNames(rows), [{ name: 'Auto', shot: false }, { name: 'Shot', shot: true }]);
+    assert.deepEqual(c.boardNames([row('Diodegro', true, false, null, false), row('Dio | diodegro', false, false, null, true)]).length, 1);
+    const live = c.statusEmbed({ span, rows, final: false }, '99999', { now: NOW }).description;
+    assert.match(live, /2 capped so far/); assert.match(live, /<#99999>/); assert.match(live, /2\. Shot 📷/);
+    assert.match(c.statusEmbed({ span, rows, final: false }, '9', { now: span.to + 1 }).description, /just ended/);
+    assert.match(c.statusEmbed({ span, rows, final: true }, '9', { winners: ['Auto'] }).description, /Raffle winner: \*\*Auto/);
+    const big = Array.from({ length: 450 }, (_, i) => row(`Player number ${i}`, true, true, true, false));
+    assert.ok(c.statusEmbed({ span, rows: big, final: false }, '9', { now: NOW }).description.length <= 4096);
+  });
+
+  await test('board: posts three messages once, then only edits; survives restarts and temporary errors', async () => {
+    const raw = { Cap_Status_Channel_ID: '77777' };
+    const x = setup(raw);
+    let live = { span, rows: rows.slice(0, 1), final: false };
+    const opts = { client: x.client, sheet: x.sheet, now: () => NOW, weeks: () => ({ live, last: { span: lastSpan, rows, final: true }, readAt: NOW }) };
+    const b1 = c.start(opts);
+    await b1.run(); await b1.run();
+    assert.deepEqual(x.log, { sent: 3, edits: 0 });
+    live = { span, rows, final: false };
+    await b1.run();
+    assert.deepEqual(x.log, { sent: 3, edits: 1 });
+    const b2 = c.start(opts); // restart
+    x.ctl.fetchError = new Error('Discord is down');
+    await b2.run();
+    x.ctl.fetchError = null;
+    await b2.run();
+    assert.equal(x.log.sent, 3);
+    x.msgs.delete(JSON.parse(raw.Cap_Status_Messages).live);
+    await c.start(opts).run();
+    assert.equal(x.log.sent, 4);
+  });
+
+  await test('off: nothing posted, no DMs, the raffle keeps its own list', async () => {
+    const x = setup({ Cap_Reminder_IDs: '55555' });
+    const b = c.start({ client: x.client, sheet: x.sheet, now: () => NOW, weeks: () => ({ live: { span, rows, final: false }, last: null }) });
+    await b.run();
+    assert.deepEqual([x.log.sent, x.dms.length, b.listFor({ start: span.from })], [0, 0, undefined]);
+  });
+
+  await test('/citadel: owner or admins only; empty = the general message', async () => {
+    const raw = { Cap_Status_Channel_ID: '77777', Cap_Owner_IDs: '88888' };
+    const x = setup(raw);
+    const b = c.start({ client: x.client, sheet: x.sheet, now: () => NOW, weeks: () => ({ live: { span, rows, final: false }, last: null }) });
+    await b.run();
+    const needs = () => textOf([...x.msgs.values()][0].p);
+    assert.match(needs(), /any resource/);
+    const form = text => ({ customId: c.MODAL_ID, isModalSubmit: () => true, fields: { getTextInputValue: () => text } });
+    const no = interaction(form('x'));
+    assert.equal(await b.handle(no), true);
+    assert.match(no.replies[0], /Only the citadel owner/);
+    await b.handle(interaction({ ...form(' 5000 stone '), member: { roles: ['88888'] } }));
+    assert.match(needs(), /5000 stone/);
+    let modal = null;
+    await b.handle(interaction({ commandName: 'citadel', isChatInputCommand: () => true, user: { id: '88888' }, showModal: async m => { modal = m.toJSON(); } }));
+    assert.equal(modal.components[0].components[0].value, '5000 stone');
+    await b.handle(interaction({ ...form(''), user: { id: '88888' } }));
+    assert.match(needs(), /any resource/);
+    assert.equal(await b.handle(interaction()), false);
+  });
+
+  await test('weekly DM: once per week at the set time, also after a restart; one closed DM does not stop the rest', async () => {
+    const raw = { Cap_Status_Channel_ID: '77777', Cap_Reminder_IDs: '66666, 55555' };
+    const x = setup(raw);
+    let t = NOW - 2 * H; // Saturday 11:00: too early
+    const opts = { client: x.client, sheet: x.sheet, now: () => t, raffle: () => null, weeks: () => ({ live: { span, rows, final: false }, last: { span: lastSpan, rows, final: true }, readAt: t }) };
+    const b = c.start(opts);
+    await b.run(); assert.equal(x.dms.length, 0);
+    t = NOW; await b.run(); await b.run(); await c.start(opts).run();
+    assert.equal(x.dms.length, 1);
+    assert.match(x.dms[0][1], /\*\*2\*\* cappers/); assert.match(x.dms[0][1], /not drawn yet/);
+    t = NOW + 7 * 24 * H; await b.run();
+    assert.equal(x.dms.length, 2);
+    assert.match(x.dms[1][1], /not registered the reset/);
+    assert.equal(c.reminderDue(NOW + 3 * 24 * H, c.parseTime(''), ''), null);
+  });
+
+  await test('raffle: draws from the board list, refuses while last week is not final', async () => {
+    const start = lastSpan.from;
+    const raw = { Cap_Status_Channel_ID: '77777', Cap_Log_Channel_ID: '99999', Cap_Last_Week: JSON.stringify({ v: 2, start, end: lastSpan.to, names: ['Shot'], messageId: 'f1', winners: [] }) };
+    const x = setup(raw);
+    let final = false;
+    const lastRows = [row('Auto', true, false, null, false), row('TrackerOnly', false, true, true, false)];
+    const b = c.start({ client: x.client, sheet: x.sheet, now: () => NOW, weeks: () => ({ live: null, last: { span: lastSpan, rows: lastRows, final }, readAt: NOW }) });
+    const f = caps.start({ client: x.client, sheet: x.sheet, isAdmin: async () => true, board: w => b.listFor(w) });
+    const click = () => interaction({ isButton: () => true, customId: 'caps:draw', message: { id: 'f1' }, memberPermissions: { has: () => true } });
+    const early = click(); await f.handle(early);
+    assert.match(early.replies[0], /not final yet/);
+    assert.deepEqual(JSON.parse(raw.Cap_Last_Week).winners, []);
+    const copy = id => interaction({ isButton: () => true, customId: 'caps:copy', message: { id }, memberPermissions: { has: () => true } });
+    const c1 = copy('f1'); await f.handle(c1); assert.match(c1.replies[0], /Auto/); assert.doesNotMatch(c1.replies[0], /TrackerOnly/);
+    const unread = c.start({ client: x.client, sheet: x.sheet, now: () => NOW, weeks: () => ({ live: null, last: null }) });
+    const f2 = caps.start({ client: x.client, sheet: x.sheet, isAdmin: async () => true, board: w => unread.listFor(w) });
+    const c2 = copy('f1'); await f2.handle(c2); assert.match(c2.replies[0], /not been read/); // never the 👍-only list
+    final = true;
+    await f.handle(click());
+    assert.deepEqual(JSON.parse(raw.Cap_Last_Week).winners, ['Auto']); // the only RSClanTrack name
+  });
+
+  await test('streaks: weeks in a row, late screenshots, misses, gaps and nicknames', () => {
+    const W = 7 * 24 * H, w = (i, names) => ({ from: span.to + i * W, names });
+    let s = st.update(null, w(0, ['Ann', 'Bob']));
+    s = st.update(s, w(0, ['Ann', 'Bob', 'Late'])); // approved after the reset
+    assert.deepEqual(st.after(s), { Ann: 1, Bob: 1, Late: 1 });
+    s = st.update(st.read(JSON.stringify(s)), w(1, ['ann', 'x | Late']));
+    s = st.update(s, w(1, ['ann', 'x | Late'])); // same week again: not counted twice
+    assert.deepEqual(st.after(s), { ann: 2, 'x | Late': 2 }); // Bob missed a week
+    assert.deepEqual(st.atRisk(s, ['Ann']), [{ name: 'x | Late', streak: 2 }]);
+    s = st.update(s, w(4, ['Ann', 'Bob'])); // bot was off for two weeks
+    assert.deepEqual(st.after(s), { Ann: 3, Bob: 1 });
+    assert.equal(st.update(s, w(2, ['Bob'])), s); // an older week changes nothing
+    assert.equal(st.read('junk'), null);
+    assert.deepEqual([st.counts(span.from), st.counts(span.to), st.counts(span.to - 24 * H)], [false, true, true]);
+    assert.match(JSON.stringify(c.weekView({ span, rows, final: false }, '9', { now: NOW }).card.facts), /first reset of 2027/);
+  });
+
+  await test('streaks: saved while the board is off, once per change; shown on the board', async () => {
+    const raw = {}; const x = setup(raw); let saves = 0;
+    const set = x.sheet.setSetting; x.sheet.setSetting = async (k, v) => { if (k === 'Cap_Streaks') saves++; return set(k, v); };
+    const W = 7 * 24 * H, at = (i, final) => ({ span: { from: span.from + i * W, to: span.to + i * W }, rows, final });
+    let wk = { live: at(0, false), last: at(-1, true), readAt: NOW };
+    const b = c.start({ client: x.client, sheet: x.sheet, now: () => NOW, weeks: () => wk });
+    await b.run();
+    assert.equal(raw.Cap_Streaks, undefined); // December 2026 never counts
+    wk = { live: at(1, false), last: at(0, true), readAt: NOW };
+    await b.run();
+    assert.equal(raw.Cap_Streaks, undefined);
+    wk = { live: at(2, false), last: at(1, true), readAt: NOW };
+    await b.run(); await b.run();
+    assert.deepEqual([x.log.sent, saves], [0, 1]);
+    assert.deepEqual(st.after(st.read(raw.Cap_Streaks)), { Auto: 1, Shot: 1 });
+    raw.Cap_Status_Channel_ID = '77777';
+    await b.run();
+    const [, last, live] = [...x.msgs.values()].map(m => textOf(m.p));
+    assert.match(live, /Auto \(2 weeks in a row\)/); assert.doesNotMatch(last, /weeks in a row\)/);
+  });
+
+  await test('cards: valid pictures, landscape, all names shown or counted; text when drawing fails', () => {
+    for (const n of [0, 1, 18, 19, 300]) {
+      const many = Array.from({ length: n }, (_, i) => row(`Player ${i}`, true, true, true, false));
+      const view = c.weekView({ span, rows: many, final: false }, '99999', { now: NOW });
+      const p = c.viewPayload(view, '12345');
+      for (const f of p.files) { assert.equal(f.attachment.toString('latin1', 1, 4), 'PNG'); assert.ok(f.attachment.readUInt32BE(20) < f.attachment.readUInt32BE(16)); }
+      const { pages, more } = cards.paginate(view.card.names);
+      assert.equal(pages.flat().length + more, n); assert.equal(p.files.length, pages.length);
+      if (more) assert.match(view.text, new RegExp(`${more} more`));
+      const text = textOf(p);
+      assert.match(text, /channels\/12345\/99999/);
+      const broken = c.viewPayload(view, '12345', { listCards() { throw new Error('no canvas'); } });
+      assert.equal(broken.files.length, 0);
+      if (n) assert.match(textOf(broken), /Player 0/);
+    }
+  });
+
+  await test('entries: never read from the board channel; last week is re-read once after the channel is corrected', async () => {
+    const lw = { v: 2, start: lastSpan.from, end: lastSpan.to, names: ['Kept'], messageId: '', winners: ['Kept'] };
+    const raw = { Cap_Status_Channel_ID: '77777', Cap_Log_Channel_ID: '77777', Cap_Last_Week: JSON.stringify(lw) };
+    const x = setup(raw);
+    const f = caps.start({ client: x.client, sheet: x.sheet, isAdmin: async () => true });
+    assert.match(await f.run(), /same channel/);
+    assert.deepEqual(JSON.parse(raw.Cap_Last_Week), lw);
+    assert.equal(caps.readLastWeek(JSON.stringify({ ...lw, channelId: '9' })).channelId, '9');
+  });
+
+  await test('screenshot channel: points to the board while it is on', () => {
+    const w = { start: span.from, names: ['A'] };
+    assert.match(caps.weekEmbed(w, { boardId: '77777' }).description, /<#77777>/);
+    assert.match(caps.weekEmbed(w).description, /1 entry so far/);
+    assert.ok(caps.weekEmbed(w, { boardId: '77777' }).title.startsWith(caps.CAP_TITLE));
+  });
+
+  console.log(`✅ caps-status: ${passed} tests passed`);
+  process.exit(0); // start() keeps timers running
+})().catch(err => { console.error(err); process.exit(1); });

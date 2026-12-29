@@ -11,7 +11,8 @@ const SIZE = 400;          // px, square
 const FPS = 20;
 const SPIN_MS = 5200;      // how long the wheel turns
 const HOLD_MS = 60000;     // last frame stays this long (the GIF plays once)
-const COLORS = ['#e6194b', '#3cb44b', '#4363d8', '#f58231', '#911eb4', '#42d4f4', '#f032e6', '#bfef45', '#469990', '#9a6324', '#800000', '#000075'];
+const COLORS = ['#17726c', '#e0703f', '#2f4d6b', '#d9952b', '#0c4344', '#b8503f', '#3a8f9c', '#7a4a6b', '#4f8a4b', '#8a5a2b', '#24608a', '#a33d5a'];
+const FONT = 'Sora, "Segoe UI", "DejaVu Sans", sans-serif';
 
 const HEADER = 74;         // px above the wheel for the title + subtitle (only when a title is given)
 const ease = t => 1 - Math.pow(1 - t, 4); // fast start, long slow-down
@@ -36,20 +37,20 @@ function drawWheel(names) {
   for (let i = 0; i < n; i++) {
     g.beginPath(); g.moveTo(0, 0); g.arc(0, 0, r, i * slice, (i + 1) * slice); g.closePath();
     g.fillStyle = n === 1 ? COLORS[0] : colorFor(i, n); g.fill();
-    g.strokeStyle = '#ffffff'; g.lineWidth = 2; g.stroke();
+    g.strokeStyle = '#0f2529'; g.lineWidth = 2; g.stroke();
     g.save();
     g.rotate((i + 0.5) * slice);
     const label = clipName(names[i], 16);
     let size = font; // shrink long names so they stay clear of the hub
-    g.font = `bold ${size}px sans-serif`;
-    while (size > 8 && g.measureText(label).width > r - 52) { size--; g.font = `bold ${size}px sans-serif`; }
+    g.font = `bold ${size}px ${FONT}`;
+    while (size > 8 && g.measureText(label).width > r - 52) { size--; g.font = `bold ${size}px ${FONT}`; }
     g.textAlign = 'right'; g.textBaseline = 'middle';
     g.lineJoin = 'round'; g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,0.65)';
     g.strokeText(label, r - 12, 0);
     g.fillStyle = '#ffffff'; g.fillText(label, r - 12, 0);
     g.restore();
   }
-  g.beginPath(); g.arc(0, 0, r, 0, Math.PI * 2); g.lineWidth = 6; g.strokeStyle = '#2b2d31'; g.stroke();
+  g.beginPath(); g.arc(0, 0, r, 0, Math.PI * 2); g.lineWidth = 6; g.strokeStyle = '#0f2529'; g.stroke();
   return c;
 }
 
@@ -90,27 +91,27 @@ function spinGif(names, winner, { rand = Math.random, title = '', subtitle = '' 
   for (let f = 0; f <= frames; f++) {
     const last = f === frames;
     const angle = end * ease(f / frames);
-    g.fillStyle = '#313338'; g.fillRect(0, 0, W, H);
+    g.fillStyle = '#0f2529'; g.fillRect(0, 0, W, H);
     if (top) {
       g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.font = 'bold 30px sans-serif'; g.fillStyle = '#ffd700'; g.fillText(clipName(title, 26), W / 2, 26);
-      if (subtitle) { g.font = '17px sans-serif'; g.fillStyle = '#dbdee1'; g.fillText(clipName(subtitle, 44), W / 2, 56); }
+      g.font = `bold 30px ${FONT}`; g.fillStyle = '#ffb84d'; g.fillText(clipName(title, 26), W / 2, 26);
+      if (subtitle) { g.font = `17px ${FONT}`; g.fillStyle = '#a9c4c1'; g.fillText(clipName(subtitle, 44), W / 2, 56); }
     }
     g.save(); g.translate(0, top);
     g.save(); g.translate(SIZE / 2, SIZE / 2); g.rotate(angle); g.drawImage(wheel, -SIZE / 2, -SIZE / 2); g.restore();
     // hub
     g.beginPath(); g.arc(SIZE / 2, SIZE / 2, 26, 0, Math.PI * 2); g.fillStyle = '#ffffff'; g.fill();
-    g.lineWidth = 4; g.strokeStyle = '#2b2d31'; g.stroke();
+    g.lineWidth = 4; g.strokeStyle = '#0f2529'; g.stroke();
     // pointer at the top
     g.beginPath(); g.moveTo(SIZE / 2 - 16, 2); g.lineTo(SIZE / 2 + 16, 2); g.lineTo(SIZE / 2, 38); g.closePath();
-    g.fillStyle = '#ffd700'; g.fill(); g.lineWidth = 3; g.strokeStyle = '#2b2d31'; g.stroke();
+    g.fillStyle = '#ffb84d'; g.fill(); g.lineWidth = 3; g.strokeStyle = '#0f2529'; g.stroke();
     if (last) {
       const label = clipName(winner, 22);
-      g.font = 'bold 30px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.font = `bold 30px ${FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle';
       const tw = g.measureText(label).width + 36;
-      g.fillStyle = 'rgba(0,0,0,0.78)';
+      g.fillStyle = 'rgba(15,37,41,0.9)';
       g.fillRect(SIZE / 2 - tw / 2, SIZE / 2 - 30, tw, 60);
-      g.fillStyle = '#ffd700'; g.fillText(label, SIZE / 2, SIZE / 2);
+      g.fillStyle = '#ffb84d'; g.fillText(label, SIZE / 2, SIZE / 2);
     }
     g.restore();
     const { data } = g.getImageData(0, 0, W, H);

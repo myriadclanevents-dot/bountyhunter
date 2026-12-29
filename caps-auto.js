@@ -1,4 +1,5 @@
-// Automatic cappers log, for COMPARISON only (the raffle uses the manual entries in caps.js).
+// Automatic cappers log, for COMPARISON. With the citadel board on (caps-status.js), its RSClanTrack
+// names are also the list that counts; T and A never count.
 //
 // Every 30 minutes it reads RSClanTrack's clan roster ("Capped" column) and the Citadel
 // Tracker bot's log channel, and keeps one live message per week in Cap_Auto_Channel_ID
@@ -197,7 +198,7 @@ function compareEmbed(week, rows, { now, reset = DEFAULT_RESET, trackerSince = n
       `R = RSClanTrack roster · T = Citadel Tracker bot · A = Adventurer's Log · M = manual entry with 👍\n✅ has it · ❌ doesn't · ➖ can't tell · 〰️ near the reset (could be either week)` +
       `${notes.length ? `\n${notes.join('\n')}` : ''}\n\n${body}`,
     color: week.end ? 0x95a5a6 : 0x7f8c8d,
-    footer: { text: `Comparison only, not used for the raffle · names matched ignoring case/spaces, so a nickname that isn't the RSN shows as a difference · reset ${resetText(reset)}` }
+    footer: { text: `Comparison only · names matched ignoring case/spaces, so a nickname that isn't the RSN shows as a difference · reset ${resetText(reset)}` }
   };
 }
 
@@ -225,6 +226,8 @@ function start({ client, sheet, manual = () => ({}) }) {
   let state;     // undefined = not read yet
   let lastWeek;  // finished auto week: { start, end, names, messageId, partial }
   let running = false;
+  let lastReadAt = 0;   // last time RSClanTrack was read
+  let readOnce = false; // sources read at least once since the start
   let failures = 0;
   let reset = DEFAULT_RESET;
   let resetReadAt = 0;
@@ -280,12 +283,23 @@ function start({ client, sheet, manual = () => ({}) }) {
     return null;
   }
 
-  function embedFor(week, now) {
+  function rowsFor(week) {
     const span = weekSpan(week, reset);
     const man = manualFor(span);
     const on = advOn();
     const rows = compareSources({ rs: week.names, caps: [...tracker.caps.values()], manual: man, adv: on ? { caps: adv.capList(), noCap: n => adv.noCap(n, span, Boolean(week.end)) } : null }, span);
+    return { span, rows, man, on };
+  }
+
+  function embedFor(week, now) {
+    const { rows, man, on } = rowsFor(week);
     return compareEmbed(week, rows, { now, reset, trackerSince: tracker.since, manualFound: man !== null, advStats: on ? adv.stats() : null });
+  }
+
+  /** This week and the last finished one for the public board (caps-status.js). null until the sources have been read. */
+  function weeks() {
+    const one = w => { if (!w || !readOnce) return null; const { span, rows } = rowsFor(w); return { span, rows, final: Boolean(w.end) }; };
+    return { live: one(state), last: one(lastWeek), readAt: lastReadAt };
   }
 
   async function show(channel, messageId, embed, { force = false } = {}) {
@@ -323,6 +337,7 @@ function start({ client, sheet, manual = () => ({}) }) {
       try {
         current = await fetchCappers(s.clanId);
         failures = 0;
+        lastReadAt = Date.now();
       } catch (err) {
         if (++failures === 1 || failures % 12 === 0) console.error(`⚠️ Cappers auto log: can't read RSClanTrack (${failures}x): ${err.message}`);
         return;
@@ -346,6 +361,7 @@ function start({ client, sheet, manual = () => ({}) }) {
       }
 
       state = res.state;
+      readOnce = true;
       const msg = await show(channel, state.messageId, embedFor(state, t));
       await pin(msg, true);
       if (msg && msg.id !== state.messageId) { state = { ...state, messageId: msg.id }; res.changed = true; }
@@ -362,7 +378,7 @@ function start({ client, sheet, manual = () => ({}) }) {
   setTimeout(run, 60 * 1000);
   startReader(adv, () => advOn() && loadAdv());
   setInterval(run, EVERY_MS);
-  return { run };
+  return { run, weeks, resetTime: () => reset };
 }
 
 module.exports = {
