@@ -100,7 +100,7 @@ const interaction = (extra = {}) => ({ user: { id: '55555', tag: 'x' }, member: 
     await b.run();
     const needs = () => textOf([...x.msgs.values()][0].p);
     assert.match(needs(), /any resource/);
-    const form = text => ({ customId: c.MODAL_ID, isModalSubmit: () => true, fields: { getTextInputValue: () => text } });
+    const form = (text, open = []) => ({ customId: c.MODAL_ID, isModalSubmit: () => true, fields: { getTextInputValue: () => text, getStringSelectValues: () => open } });
     const no = interaction(form('x'));
     assert.equal(await b.handle(no), true);
     assert.match(no.replies[0], /Only the citadel owner/);
@@ -108,7 +108,15 @@ const interaction = (extra = {}) => ({ user: { id: '55555', tag: 'x' }, member: 
     assert.match(needs(), /5000 stone/);
     let modal = null;
     await b.handle(interaction({ commandName: 'citadel', isChatInputCommand: () => true, user: { id: '88888' }, showModal: async m => { modal = m.toJSON(); } }));
-    assert.equal(modal.components[0].components[0].value, '5000 stone');
+    assert.equal(modal.components[1].component.value, '5000 stone');
+    assert.equal(modal.components[0].component.options.length, 10);
+    await b.handle(interaction({ ...form('', ['stone', 'timber', 'junk']), user: { id: '88888' } }));
+    assert.match(needs(), /Open this week:\*\* Timber, Stone/); assert.doesNotMatch(needs(), /any resource/);
+    await b.handle(interaction({ commandName: 'citadel', isChatInputCommand: () => true, user: { id: '88888' }, showModal: async m => { modal = m.toJSON(); } }));
+    assert.deepEqual(modal.components[0].component.options.filter(o => o.default).map(o => o.value), ['timber', 'stone']);
+    const all = require('../caps-resources').RESOURCES.map(q => q.id);
+    assert.deepEqual(c.needsView({ text: '', open: all, at: 1 }).card.open, []); // all = any
+    await require('../caps-resources').ready; assert.equal(require('../caps-resources').icons.size, 10);
     await b.handle(interaction({ ...form(''), user: { id: '88888' } }));
     assert.match(needs(), /any resource/);
     assert.equal(await b.handle(interaction()), false);
@@ -307,14 +315,14 @@ const interaction = (extra = {}) => ({ user: { id: '55555', tag: 'x' }, member: 
     assert.ok(view.card.facts.includes('Streak saved by a freeze: Ann (2)'));
   });
 
-  await test('record: most cappers in one week since 2027, corrected with last week, never resets; December 2026 never counts', async () => {
+  await test('record: most cappers in one week corrected with last week, never resets', async () => {
     const W = 7 * 24 * H, at = i => span.to + i * W;
-    let log = st.setCount([], { from: span.from, n: 99 });
-    assert.deepEqual([log, st.record(log, { from: span.from, n: 9 })], [[], null]);
+    let log = st.setCount([], { from: lastSpan.from, n: 17 }); // December 2026 counts too
+    assert.equal(st.record(log, { from: span.from, n: 9 }).n, 17);
     log = st.setCount(st.setCount(log, { from: at(0), n: 20 }), { from: at(1), n: 25 });
     assert.deepEqual(st.record(log, { from: at(2), n: 3 }), { n: 25, from: at(1) });
     log = st.setCount(log, { from: at(1) + H, n: 18 }); // names removed, reset guess moved a little
-    assert.deepEqual([log.length, st.record(log, { from: at(2), n: 3 }).n, st.record(log, { from: at(2), n: 21 }).n], [2, 20, 21]);
+    assert.deepEqual([log.length, st.record(log, { from: at(2), n: 3 }).n, st.record(log, { from: at(2), n: 21 }).n], [3, 20, 21]);
     const years = st.setCount(st.setCount(log, { from: at(53), n: 4 }), { from: at(110), n: 5 }); // 2028 and 2029
     assert.deepEqual(st.record(years, { from: at(111), n: 6 }), { n: 20, from: at(0) });
 
@@ -325,7 +333,7 @@ const interaction = (extra = {}) => ({ user: { id: '55555', tag: 'x' }, member: 
     await b.run(); await b.run();
     assert.equal(saves, 1); assert.deepEqual(st.readCounts(raw.Cap_Week_Counts), [{ from: at(0), n: 7 }]);
     const note = r => c.weekView(wk(1, 2, false), '9', { record: r }).card.note;
-    assert.equal(note({ n: 7, from: at(0) }), 'Record since 2027: 7 in one week');
+    assert.equal(note({ n: 7, from: at(0) }), 'Record: 7 in one week');
     assert.match(note({ n: 9, from: at(1) }), /this one!/); assert.equal(note(null), '');
   });
 

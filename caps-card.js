@@ -6,6 +6,7 @@
  * until the names are unreadable; a long list continues on a second picture.
  */
 const { createCanvas } = require('@napi-rs/canvas');
+const res = require('./caps-resources');
 
 const W = 1000, PAD = 40, GAP = 12, ROW = 60, PILL = 48, BAND = 250;
 const PILL_MAX = (W - 2 * PAD - 2 * GAP) / 3; // so at least three names fit on a line
@@ -147,12 +148,33 @@ function listCards({ title, sub, note = '', facts, names, done }) {
   });
 }
 
-/** Just a title over the skyline (the text itself stays normal Discord text). */
-function bannerCard({ title, sub }) {
-  const c = createCanvas(W, 210), g = c.getContext('2d');
+/** One resource: a round icon with its name. Closed = grey and faded. */
+function resource(g, { id, name }, open, x, y, w) {
+  const R = 38, cx = x + R, icon = res.icons.get(id);
+  g.save();
+  if (!open) g.globalAlpha = 0.4;
+  g.beginPath(); g.arc(cx, y, R, 0, Math.PI * 2); g.fillStyle = open && icon ? icon.back : '#26282a'; g.fill();
+  if (icon) {
+    g.save(); g.clip(); g.imageSmoothingEnabled = false; // pixel art: whole steps, no blur
+    const pic = open ? icon.color : icon.grey;
+    g.drawImage(pic, Math.round(cx - pic.width * 1.5), Math.round(y - pic.height * 1.5), pic.width * 3, pic.height * 3);
+    g.restore();
+  }
+  g.restore();
+  g.beginPath(); g.arc(cx, y, R, 0, Math.PI * 2); g.lineWidth = 3; g.strokeStyle = open ? C.amber : '#33484c'; g.stroke();
+  const words = name.split(' '), left = x + 2 * R + 12, style = { size: 22, weight: open ? 600 : 400, color: open ? C.text : '#6f8a8c' };
+  words.forEach((word, i) => fit(g, word, left, y + (i - (words.length - 1) / 2) * 27, w - 2 * R - 14, style));
+}
+
+/** The needs card: a title over the skyline and the ten resources (the text itself stays normal Discord text). */
+function bannerCard({ title, sub, open = [] }) {
+  const c = createCanvas(W, 440), g = c.getContext('2d');
+  g.fillStyle = C.bg; g.fillRect(0, 0, W, 440);
   skyline(g, 210, DAWN);
   fit(g, title, PAD, 88, 540, { size: 52, weight: 700, min: 34 });
   fit(g, sub, PAD, 140, 470, { size: 26, weight: 400 });
+  const w = (W - 2 * PAD) / 5;
+  res.RESOURCES.forEach((r, i) => resource(g, r, res.isOpen(r.id, open), PAD + (i % 5) * w, 278 + Math.floor(i / 5) * 98, w));
   return c.toBuffer('image/png');
 }
 

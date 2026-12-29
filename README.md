@@ -147,7 +147,7 @@ the raffle, Copy names and the Cappers tab all use that same list. Citadel Track
 The lists are picture cards (`caps-card.js`; the raffle wheel uses the same colours) with normal text and a **Post a screenshot** button below.
 **Are my caps tracked?** (card, reminder DM and the #capping-entries message) links to the clan forum post about the in-game setting: `HELP_URL` in `caps.js`.
 Each name shows its **streak** 🔥 = weeks in a row on that list (`caps-streaks.js`), counted from the first citadel week of 2027 on (reset of about 1 January), also while the board is off.
-**Record:** this week's card shows the most cappers in one week since 2027 (it never resets; `Cap_Week_Counts`).
+**Record:** this week's card shows the most cappers in one week since the bot started counting, December 2026 (it never resets; `Cap_Week_Counts`).
 **Streak freeze:** a Shop row with Delivered How = `freeze`. The buyer needs a streak of 2+; it is spent by itself in the first missed week (bought before that week's reset):
 the streak stays the same (+0). A late 👍 for that week gives it back. Spent freezes are kept in `Cap_Streaks`.
 A missed week without a freeze resets it, and so does a changed RSN; weeks the bot itself did not see are skipped.
@@ -157,6 +157,8 @@ Who added or removed what is in the **Cap Log** tab (time, admin, action, player
 (Discord doesn't share time zones) and a weekly day + time; the bot then sends a DM only if they are not on the cap list yet. In DM: `stop`, `now 14:35`
 (clock changed), `name <RuneScape name>`, or a new day + time. `/capreminder` is admin-only until `Cap_Player_Reminders_Open` = `TRUE`.
 `/citadel` (only visible with Manage Server; for a citadel owner without it, add them to `Cap_Owner_IDs` **and** allow them in Server Settings → Integrations → the bot → `/citadel`) opens a form with the needs text; saved empty = a general "any resource helps" message.
+In that form you also pick which **resources are open**: the others turn grey on the card; none picked = all open. The choice stays until it is changed.
+Icons: `assets/resources`, from the RuneScape Wiki (CC BY-NC-SA 3.0), © Jagex.
 A weekly DM asks the people in `Cap_Reminder_IDs` to check the list, screenshots, raffle and needs.
 
 **Automatic comparison log (`caps-auto.js`, not used for the raffle):** every 30 minutes the bot also

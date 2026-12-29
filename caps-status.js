@@ -21,11 +21,12 @@
 
 const {
   SlashCommandBuilder, ActionRowBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, MessageFlags, PermissionFlagsBits,
-  ContainerBuilder, TextDisplayBuilder, MediaGalleryBuilder, MediaGalleryItemBuilder, ButtonBuilder, ButtonStyle
+  LabelBuilder, StringSelectMenuBuilder, ContainerBuilder, TextDisplayBuilder, MediaGalleryBuilder, MediaGalleryItemBuilder, ButtonBuilder, ButtonStyle
 } = require('discord.js');
 const { resetBefore, HELP_URL } = require('./caps');
 const streakLib = require('./caps-streaks');
 const cards = require('./caps-card');
+const resources = require('./caps-resources');
 const { OPEN_ID: REMIND_ID } = require('./caps-remind');
 
 const EVERY_MS = 5 * 60 * 1000;
@@ -34,6 +35,7 @@ const DAY = 24 * HOUR;
 const NO_PINGS = { parse: [] };
 const MODAL_ID = 'capstatus:needs';
 const FIELD_ID = 'text';
+const OPEN_FIELD = 'open';
 const NEEDS_MAX = 2000;
 const DEFAULT_NEEDS = 'Nothing specific right now: **gather any resource you can**, everything helps the citadel.';
 const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
@@ -43,7 +45,7 @@ const ts = (ms, f = 'f') => `<t:${Math.floor(ms / 1000)}:${f}>`;
 
 const command = new SlashCommandBuilder()
   .setName('citadel').setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild) // hidden from everyone else
-  .setDescription('Citadel owner: write what the citadel needs (leave the form empty for "any resource helps")');
+  .setDescription('Citadel owner: which resources are open and what is needed (all empty = any resource)');
 
 /** "Saturday 12:00" (UTC, 24-hour clock) → { day, hour, minute }; empty = the default, unreadable = null. */
 function parseTime(text) {
@@ -185,7 +187,7 @@ function weekView(week, entriesId, { winners = [], before = {}, risk = [], froze
   return {
     color: week.final ? DUSK : DAWN,
     card: { title: week.final ? `${names.length} capped` : `${names.length} capped so far`, sub: `${week.final ? 'Last week' : 'This week'}, ${day(week.span.from)} - ${day(week.span.to)}`, facts, names,
-      note: record ? `Record since 2027: ${record.n} in one week${Math.abs(record.from - week.span.from) < DAY ? ' (this one!)' : ''}` : '', done: week.final },
+      note: record ? `Record: ${record.n} in one week${Math.abs(record.from - week.span.from) < DAY ? ' (this one!)' : ''}` : '', done: week.final },
     text: text.join('\n'),
     button: week.final ? '' : entriesId, remind: !week.final
   };
@@ -202,11 +204,17 @@ function inOrder(saved) {
   return { ...saved, ...Object.fromEntries(slots.map((k, i) => [k, ids[i]])) };
 }
 
-/** needs: { text, at } or null. No text = the general message. */
+/** needs: { text, open, at } or null. No text = the general message; open = [] or missing = any resource. */
 function needsView(needs) {
+  const open = resources.cleanOpen(needs?.open);
+  const lines = [
+    open.length ? `**Open this week:** ${resources.openNames(open).join(', ')}` : '',
+    needs?.text || (open.length ? '' : DEFAULT_NEEDS),
+    needs?.text || open.length ? `-# Updated ${ts(needs.at, 'R')}` : ''
+  ];
   return {
-    color: DAWN, card: { title: 'The citadel needs', sub: 'Myriad clan citadel' }, button: '',
-    text: needs?.text ? `${needs.text}\n-# Updated ${ts(needs.at, 'R')}` : DEFAULT_NEEDS
+    color: DAWN, button: '', text: lines.filter(Boolean).join('\n'),
+    card: { title: 'The citadel needs', sub: 'Myriad clan citadel', open }
   };
 }
 
@@ -218,7 +226,7 @@ function viewPayload(view, guildId = '', draw = cards) {
   try {
     const pics = card.names ? draw.listCards(card) : [draw.bannerCard(card)];
     files = pics.map((attachment, i) => ({ attachment, name: `citadel-${i + 1}.png` }));
-    const all = card.names ? `: ${card.names.map(n => (n.streak >= 2 ? `${n.name} (${n.streak} weeks in a row)` : n.name)).join(', ') || 'nobody yet'}` : '';
+    const all = card.names ? `: ${card.names.map(n => (n.streak >= 2 ? `${n.name} (${n.streak} weeks in a row)` : n.name)).join(', ') || 'nobody yet'}` : `. Open: ${resources.openNames(card.open || []).join(', ')}`;
     const alt = `${card.sub}: ${card.title}${all}`;
     // One gallery per picture: several in one gallery become small tiles.
     files.forEach((f, i) => box.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(
@@ -260,7 +268,7 @@ function reminderText({ last, live, readAt }, { winners, needs, entriesId, chann
     `1. Does the list in <#${channelId}> look right?`,
     `2. Are there screenshots${entriesId ? ` in <#${entriesId}>` : ''} still waiting for a 👍? Do this before the raffle.`,
     winners.length ? `3. Raffle: already drawn (${winners.join(', ')}).` : '3. Raffle: not drawn yet. An admin can draw it with `/caps draw`.',
-    needs?.text ? `4. What the citadel needs was last updated ${ts(needs.at, 'R')}. Still right? The citadel owner can change it with \`/citadel\`.`
+    needs?.text || needs?.open?.length ? `4. What the citadel needs was last updated ${ts(needs.at, 'R')}. Still right? The citadel owner can change it with \`/citadel\`.`
       : '4. No specific citadel needs are set, so the board says any resource helps. The citadel owner can change it with `/citadel`.'
   ].join('\n');
 }
@@ -482,20 +490,27 @@ function start({ client, sheet, weeks: readWeeks, raffle = () => null, freezes =
     if (!s.channelId) { await refuse('The citadel board is switched off.'); return true; }
     if (!mayEdit(i, s.ownerIds)) { await refuse('Only the citadel owner and admins can change this.'); return true; }
     if (slash) {
-      const input = new TextInputBuilder().setCustomId(FIELD_ID).setLabel('Needs / next tier (empty = any resource)')
+      const saved_ = parse(raw.Cap_Citadel_Needs);
+      const open = resources.cleanOpen(saved_?.open);
+      const pick = new StringSelectMenuBuilder().setCustomId(OPEN_FIELD).setPlaceholder('All resources are open').setRequired(false)
+        .setMinValues(0).setMaxValues(resources.RESOURCES.length)
+        .addOptions(resources.RESOURCES.map(r => ({ label: r.name, value: r.id, default: open.includes(r.id) })));
+      const input = new TextInputBuilder().setCustomId(FIELD_ID)
         .setStyle(TextInputStyle.Paragraph).setMaxLength(NEEDS_MAX).setRequired(false);
-      const current = parse(raw.Cap_Citadel_Needs)?.text;
+      const current = saved_?.text;
       if (current) input.setValue(String(current).slice(0, NEEDS_MAX));
-      await i.showModal(new ModalBuilder().setCustomId(MODAL_ID).setTitle('What the citadel needs').addComponents(new ActionRowBuilder().addComponents(input)));
+      await i.showModal(new ModalBuilder().setCustomId(MODAL_ID).setTitle('What the citadel needs').addLabelComponents(
+        new LabelBuilder().setLabel('Open resources').setDescription('The others turn grey on the board. Pick none = all are open.').setStringSelectMenuComponent(pick),
+        new LabelBuilder().setLabel('Message (optional)').setDescription('For example what is needed for the next tier.').setTextInputComponent(input)));
       return true;
     }
     await i.deferReply({ flags: MessageFlags.Ephemeral });
-    const needs = { text: i.fields.getTextInputValue(FIELD_ID).trim(), by: i.user.id, at: now() };
+    const needs = { text: i.fields.getTextInputValue(FIELD_ID).trim(), open: resources.cleanOpen([...i.fields.getStringSelectValues(OPEN_FIELD)]), by: i.user.id, at: now() };
     let stored = true;
     await sheet.setSetting('Cap_Citadel_Needs', JSON.stringify(needs)).then(r => { if (r && r.ok === false) stored = false; }).catch(() => { stored = false; });
     await run();
     await i.editReply({ content: !stored ? 'It could not be saved in the sheet, so it may be lost when the bot restarts. Please try again later.'
-      : needs.text ? `Saved. It shows in <#${s.channelId}>.` : `Saved. <#${s.channelId}> now says any resource helps.` });
+      : needs.text || needs.open.length ? `Saved. It shows in <#${s.channelId}>.` : `Saved. <#${s.channelId}> now says any resource helps.` });
     return true;
   }
 

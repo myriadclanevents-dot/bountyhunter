@@ -65,19 +65,18 @@ const atRisk = (state, liveNames) => Object.entries(after(state))
   .filter(([n, v]) => v >= 2 && !liveNames.some(x => same(x, n))).map(([name, streak]) => ({ name, streak }));
 
 /**
- * The record: most cappers in one week, ever since 2027 (it never resets). log (Settings Cap_Week_Counts) = [{ from, n }], one per finished week,
+ * The record: most cappers in one week, ever since the bot started counting (December 2026; it never resets). log (Settings Cap_Week_Counts) = [{ from, n }], one per finished week,
  * so a late change to last week's list also corrects the record.
  */
 function readCounts(raw) {
   try { const l = JSON.parse(String(raw || '')); return Array.isArray(l) ? l.filter(w => w && Number.isFinite(w.from) && Number.isInteger(w.n)) : []; } catch (_) { return []; }
 }
 function setCount(log, { from, n }) {
-  if (!counts(from)) return log;
   return [...log.filter(w => Math.abs(w.from - from) >= DAY), { from, n }];
 }
 /** live: this week so far { from, n }. → { n, from } or null (nothing counted yet). */
 function record(log, live) {
-  if (!live || !counts(live.from)) return null;
+  if (!live) return null;
   const best = setCount(log, live).filter(w => w.n > 0).sort((a, b) => b.n - a.n || a.from - b.from)[0];
   return best ? { n: best.n, from: best.from } : null;
 }
