@@ -12,7 +12,7 @@ const PILL_MAX = (W - 2 * PAD - 2 * GAP) / 3; // so at least three names fit on 
 const FIRST_MAX = 24;  // names on the first picture (it also has the skyline)
 const PAGE_MAX = 36;   // names on every next picture
 const MAX_PAGES = 5;
-const SANS = 'Sora, "Segoe UI", "DejaVu Sans", sans-serif';
+const { SANS } = require('./fonts');
 const C = { bg: '#0f2529', pill: '#1b3c42', text: '#f2f7f5', soft: '#a9c4c1', ink: '#10262a', amber: '#ffb84d' };
 // Sky, sun, far towers, near towers. The finished week is the same place at dusk.
 const DAWN = { sky: '#17726c', sun: '#ffb84d', far: '#115a57', near: '#0c4344' };

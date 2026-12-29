@@ -12,7 +12,7 @@ const FPS = 20;
 const SPIN_MS = 5200;      // how long the wheel turns
 const HOLD_MS = 60000;     // last frame stays this long (the GIF plays once)
 const COLORS = ['#17726c', '#e0703f', '#2f4d6b', '#d9952b', '#0c4344', '#b8503f', '#3a8f9c', '#7a4a6b', '#4f8a4b', '#8a5a2b', '#24608a', '#a33d5a'];
-const FONT = 'Sora, "Segoe UI", "DejaVu Sans", sans-serif';
+const { SANS: FONT } = require('./fonts');
 
 const HEADER = 74;         // px above the wheel for the title + subtitle (only when a title is given)
 const ease = t => 1 - Math.pow(1 - t, 4); // fast start, long slow-down
