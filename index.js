@@ -134,6 +134,8 @@ const goalCommand = wb.command.toJSON(); // only registered while Whiteboard_Ena
 // Separate feature: weekly citadel cappers raffle, manual entries + admin 👍 (caps.js). Shares only the bot login, isAdmin and the Settings tab.
 const capsCommand = require('./caps').command;
 const capsStatus = require('./caps-status'); // its /citadel command is only registered while the board is on
+const capsRemind = require('./caps-remind'); // "Remind me to cap" DMs
+let capsReminders = null; // set on start
 let capsFeature = null; // set on start
 let capsBoard = null;   // public citadel status board (caps-status.js), set on start
 
@@ -154,7 +156,7 @@ async function ensureCommands({ quiet = false } = {}) {
   try {
     const existing = await rest.get(route);
     let changed = 0;
-    const wanted = [...commands, ...(wb.enabled() ? [goalCommand] : []), capsCommand, ...(capsStatus.enabled(sheet.getRawSettings()) ? [capsStatus.command] : [])];
+    const wanted = [...commands, ...(wb.enabled() ? [goalCommand] : []), capsCommand, ...(capsStatus.enabled(sheet.getRawSettings()) ? [capsStatus.command, capsRemind.commandFor(sheet.getRawSettings())] : [])];
     for (const cmd of wanted) {
       const have = existing.find(c => c.name === cmd.name);
       const samePerms = String(have?.default_member_permissions ?? '') === String(cmd.default_member_permissions ?? '');
@@ -164,7 +166,7 @@ async function ensureCommands({ quiet = false } = {}) {
       changed++;
     }
     for (const c of existing) {
-      if ((c.name.startsWith('bh') || c.name === 'goal' || c.name === 'caps' || c.name === 'citadel') && !wanted.some(x => x.name === c.name)) {
+      if ((c.name.startsWith('bh') || c.name === 'goal' || c.name === 'caps' || c.name === 'citadel' || c.name === 'capreminder') && !wanted.some(x => x.name === c.name)) {
         await rest.delete(Routes.applicationGuildCommand(CLIENT_ID, GUILD_ID, c.id));
         changed++;
       }
@@ -1494,6 +1496,7 @@ client.on(Events.InteractionCreate, async i => {
   try {
     if (capsFeature && await capsFeature.handle(i)) return;
     if (capsBoard && await capsBoard.handle(i)) return;
+    if (capsReminders && await capsReminders.handle(i)) return;
     if (i.isChatInputCommand() && i.commandName === 'goal') return await wb.handleCommand(i);
     if (i.isButton() && i.customId.startsWith('goal:')) return await wb.handleComponent(i);
     if (i.isChatInputCommand()) {
@@ -1619,6 +1622,7 @@ client.once(Events.ClientReady, async () => {
   capsFeature = require('./caps').start({ client, sheet, isAdmin, board: week => capsBoard?.listFor(week), edit: o => capsBoard.editList(o) });
   const capsAuto = require('./caps-auto').start({ client, sheet, manual: () => capsFeature.weeks() }); // comparison log + the lists for the board
   capsBoard = capsStatus.start({ client, sheet, weeks: capsAuto.weeks, raffle: () => capsFeature.weeks().lastWeek });
+  capsReminders = capsRemind.start({ client, sheet, board: capsBoard.forReminders });
   tick();
   setInterval(() => ensureCommands({ quiet: true }), 5 * 60 * 1000);
   setInterval(async () => { if (await sheet.refreshConfig()) { await ensureGuide(); await ensureRoleReaction(); await refreshBoards(); wb.refreshBoard(); } }, 5 * 60 * 1000);
@@ -1628,7 +1632,7 @@ client.once(Events.ClientReady, async () => {
 
 client.on(Events.MessageCreate, async message => {
   try {
-    if (!message.guildId) await wb.handleDM(message); // only DMs: the bot never reads channel messages here
+    if (!message.guildId && !(capsReminders && await capsReminders.handleDM(message)) && wb.enabled()) await wb.handleDM(message); // only DMs: the bot never reads channel messages here
   } catch (err) {
     console.error(`❌ DM from ${message.author?.id} failed: ${err.message}`);
   }

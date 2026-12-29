@@ -26,6 +26,7 @@ const {
 const { resetBefore } = require('./caps');
 const streakLib = require('./caps-streaks');
 const cards = require('./caps-card');
+const { OPEN_ID: REMIND_ID } = require('./caps-remind');
 
 const EVERY_MS = 5 * 60 * 1000;
 const HOUR = 3600 * 1000;
@@ -184,7 +185,7 @@ function weekView(week, entriesId, { winners = [], before = {}, risk = [], now =
     color: week.final ? DUSK : DAWN,
     card: { title: week.final ? `${names.length} capped` : `${names.length} capped so far`, sub: `${week.final ? 'Last week' : 'This week'}, ${day(week.span.from)} - ${day(week.span.to)}`, facts, names, done: week.final },
     text: text.join('\n'),
-    button: week.final ? '' : entriesId
+    button: week.final ? '' : entriesId, remind: !week.final
   };
 }
 
@@ -227,10 +228,10 @@ function viewPayload(view, guildId = '', draw = cards) {
     box.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${card.title}${stats}`));
   }
   if (view.text) box.addTextDisplayComponents(new TextDisplayBuilder().setContent(view.text));
-  if (view.button && guildId) {
-    box.addActionRowComponents(new ActionRowBuilder().addComponents(new ButtonBuilder().setStyle(ButtonStyle.Link)
-      .setLabel('Post a screenshot').setURL(`https://discord.com/channels/${guildId}/${view.button}`)));
-  }
+  const buttons = [];
+  if (view.remind) buttons.push(new ButtonBuilder().setCustomId(REMIND_ID).setLabel('Remind me to cap').setEmoji('🔔').setStyle(ButtonStyle.Primary));
+  if (view.button && guildId) buttons.push(new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Post a screenshot').setURL(`https://discord.com/channels/${guildId}/${view.button}`));
+  if (buttons.length) box.addActionRowComponents(new ActionRowBuilder().addComponents(buttons));
   return { components: [box], files, flags: MessageFlags.IsComponentsV2, allowedMentions: NO_PINGS };
 }
 
@@ -423,6 +424,18 @@ function start({ client, sheet, weeks: readWeeks, raffle = () => null, now = Dat
     if (JSON.stringify(saved) !== before) await sheet.setSetting('Cap_Status_Messages', JSON.stringify(saved));
   }
 
+  /** What the cap reminders (caps-remind.js) need to know. Any source counts here, so nobody who capped is bothered. */
+  const forReminders = {
+    isOn: () => Boolean(readStatusSettings(sheet.getRawSettings()).channelId),
+    capped(name) {
+      const { live, readAt } = weeks();
+      if (!live || now() >= live.span.to || now() - readAt > 6 * HOUR) return null;
+      return live.rows.some(x => (x.r || x.m === true || x.x || x.t === true || x.a === true) && streakLib.same(x.name, name));
+    },
+    resetAt: () => { const { live } = weeks(); return live && now() < live.span.to ? live.span.to : null; },
+    link: () => (saved?.live && client.guilds?.cache?.size ? `https://discord.com/channels/${client.channels.cache.get(saved.channelId)?.guild?.id || client.guilds.cache.first().id}/${saved.channelId}/${saved.live}` : '')
+  };
+
   /** One refresh at a time; a call during a refresh runs once more afterwards. */
   function run() {
     if (running) { again = true; return running; }
@@ -464,7 +477,7 @@ function start({ client, sheet, weeks: readWeeks, raffle = () => null, now = Dat
   console.log(`🧱 Citadel board: ${s.channelId ? `ON (channel ${s.channelId}, ${s.reminderIds.length} people get the weekly DM)` : 'OFF (Settings: Cap_Status_Channel_ID is empty)'}.`);
   setTimeout(run, 2 * 60 * 1000); // after the first read of the sources
   setInterval(run, EVERY_MS);
-  return { run, handle, listFor, editList };
+  return { run, handle, listFor, editList, forReminders };
 }
 
 module.exports = {

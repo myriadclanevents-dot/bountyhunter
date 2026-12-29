@@ -149,6 +149,9 @@ Each name shows its **streak** 🔥 = weeks in a row on that list (`caps-streaks
 A missed week resets it, and so does a changed RSN; weeks the bot itself did not see are skipped.
 `/caps add` and `/caps remove` (Manage Server only) put a name on the list by hand (✍️), for this week or for last week until its raffle is drawn.
 Who added or removed what is in the **Cap Log** tab (time, admin, action, player, week); the bot itself uses `Cap_Added` (last 8 weeks). Names from RSClanTrack or a screenshot can't be removed.
+**Cap reminders (`caps-remind.js`):** 🔔 **Remind me to cap** on the board, or `/capreminder`. The player answers a DM with their current time
+(Discord doesn't share time zones) and a weekly day + time; the bot then sends a DM only if they are not on the cap list yet. In DM: `stop`, `now 14:35`
+(clock changed), `name <RuneScape name>`, or a new day + time. `/capreminder` is admin-only until `Cap_Player_Reminders_Open` = `TRUE`.
 `/citadel` (only visible with Manage Server; for a citadel owner without it, add them to `Cap_Owner_IDs` **and** allow them in Server Settings → Integrations → the bot → `/citadel`) opens a form with the needs text; saved empty = a general "any resource helps" message.
 A weekly DM asks the people in `Cap_Reminder_IDs` to check the list, screenshots, raffle and needs.
 
@@ -186,7 +189,7 @@ click again for a 2nd / 3rd prize.
 | `Cap_Owner_IDs` | Citadel owner(s): people and/or roles (IDs, comma separated) who may use `/citadel`, besides Manage Server. |
 | `Cap_Reminder_IDs` | People (user IDs, comma separated) who get the weekly check DM. Empty = no DMs. |
 | `Cap_Reminder_Time` | Day and time of that DM, 24-hour clock, **UTC**, e.g. `Saturday 12:00` (the default). |
-| `Cap_Status_Messages`, `Cap_Citadel_Needs`, `Cap_Reminder_Sent`, `Cap_Streaks`, `Cap_Added` | Written by the bot. Don't edit. |
+| `Cap_Status_Messages`, `Cap_Citadel_Needs`, `Cap_Reminder_Sent`, `Cap_Streaks`, `Cap_Added`, `Cap_Player_Reminders` | Written by the bot. Don't edit. |
 | `Cap_RSClanTrack_Clan_ID` | The number in the RSClanTrack clan URL, only used to read the weekly reset time. Optional, default `3313` (Myriad). |
 | `Cap_Week_State` | Written by the bot (this week's list). Don't edit; delete the value to start fresh. |
 | `Cap_Last_Week` | Written by the bot (last finished week + its raffle winners). Don't edit. |
