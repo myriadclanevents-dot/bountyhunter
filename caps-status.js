@@ -157,13 +157,14 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
  * A week as { color, card, text, button }: what the message shows, before any drawing.
  * before = everyone's streak before this week, risk = streaks that still need a cap this week.
  */
-function weekView(week, entriesId, { winners = [], before = {}, risk = [], now = Date.now() } = {}) {
+function weekView(week, entriesId, { winners = [], before = {}, risk = [], frozen = [], now = Date.now() } = {}) {
   const names = rankedNames(week.rows, before);
   const top = names[0]?.streak || 0;
   const holders = names.filter(n => n.streak === top);
   const facts = [];
   if (week.final) facts.push(winners.length ? `Raffle winner${winners.length > 1 ? 's' : ''}: ${winners.join(', ')}` : 'Raffle: not drawn yet');
   if (top >= 2) facts.push(`Longest streak: ${top} weeks, ${holders.length === 1 ? holders[0].name : `shared by ${holders.length} players`}`);
+  if (frozen.length) facts.push(`Streak${frozen.length === 1 ? '' : 's'} saved by a freeze: ${frozen.map(f => `${f.name} (${f.streak})`).join(', ')}`);
   if (!week.final) {
     if (!streakLib.counts(week.span.from)) facts.push('Cap streaks start counting with the first reset of 2027');
     else if (risk.length) facts.push(`${plural(risk.length, 'streak')} still need${risk.length === 1 ? 's' : ''} a cap this week`);
@@ -271,10 +272,11 @@ function mayEdit(i, ownerIds) {
 }
 
 /**
+ * freezes() → streak freezes bought in the Bounty shop: [{ id, time, names }].
  * weeks() → { live, last, readAt } from caps-auto.js; live/last = { span, rows, final } or null.
  * raffle() → caps.js' last finished week ({ start, winners }) or null.
  */
-function start({ client, sheet, weeks: readWeeks, raffle = () => null, now = Date.now }) {
+function start({ client, sheet, weeks: readWeeks, raffle = () => null, freezes = () => [], now = Date.now }) {
   let saved;            // { channelId, needs, last, live } = message ids
   let running = null;
   let again = false;
@@ -299,7 +301,7 @@ function start({ client, sheet, weeks: readWeeks, raffle = () => null, now = Dat
   async function trackStreaks(raw, last) {
     if (streaks === undefined) { streaks = streakLib.read(raw.Cap_Streaks); streaksSaved = streaks ? JSON.stringify(streaks) : ''; }
     if (!last?.final) return;
-    streaks = streakLib.update(streaks, { from: last.span.from, names: boardNames(last.rows).map(n => n.name) });
+    streaks = streakLib.update(streaks, { from: last.span.from, to: last.span.to, names: boardNames(last.rows).map(n => n.name) }, freezes());
     if (!streaks) return; // nothing to count before 2027
     const text = JSON.stringify(streaks);
     if (text === streaksSaved) return;
@@ -418,10 +420,25 @@ function start({ client, sheet, weeks: readWeeks, raffle = () => null, now = Dat
     saved = inOrder(saved);
     // The first time, wait for the lists, so the three messages are posted in the right order.
     if (!saved.needs && !live) return;
-    if (last) saved.last = await show(channel, saved.last, weekView(last, s.entriesId, { winners: winnersOf(last), before: beforeOf(last), now: now() }));
+    if (last) saved.last = await show(channel, saved.last, weekView(last, s.entriesId, { winners: winnersOf(last), before: beforeOf(last), frozen: (last.final && streaks?.frozen || []).map(f => ({ ...f, streak: streakLib.lookup(streaks.base, f.name) })), now: now() }));
     saved.needs = await show(channel, saved.needs, needsView(parse(raw.Cap_Citadel_Needs)));
     if (live) saved.live = await show(channel, saved.live, weekView(live, s.entriesId, { before: beforeOf(live), risk: streakLib.atRisk(streaks, boardNames(live.rows).map(n => n.name)), now: now() }));
     if (JSON.stringify(saved) !== before) await sheet.setSetting('Cap_Status_Messages', JSON.stringify(saved));
+  }
+
+  /**
+   * For the shop: someone's streak right now, and how many unused freezes they have. null = the board is off.
+   * who: { id, names } (server name, RuneScape name from their cap reminder).
+   */
+  function streakOf({ id, names }) {
+    if (!readStatusSettings(sheet.getRawSettings()).channelId) return null;
+    const mine = n => names.some(x => streakLib.same(x, n));
+    const { live } = weeks();
+    const done = streakLib.after(streaks);
+    const now_ = (live && !live.final ? rankedNames(live.rows, done) : []).filter(n => mine(n.name));
+    const best = [...now_, ...Object.entries(done).map(([name, streak]) => ({ name, streak })).filter(n => mine(n.name))].sort((a, b) => b.streak - a.streak)[0];
+    const spent = new Set([...(streaks?.used || []), ...(streaks?.frozen || []).map(f => f.id)]);
+    return { name: best?.name || '', streak: best?.streak || 0, freezes: freezes().filter(f => f.playerId === id && !spent.has(f.id)).length };
   }
 
   /** What the cap reminders (caps-remind.js) need to know. Any source counts here, so nobody who capped is bothered. */
@@ -477,7 +494,7 @@ function start({ client, sheet, weeks: readWeeks, raffle = () => null, now = Dat
   console.log(`🧱 Citadel board: ${s.channelId ? `ON (channel ${s.channelId}, ${s.reminderIds.length} people get the weekly DM)` : 'OFF (Settings: Cap_Status_Channel_ID is empty)'}.`);
   setTimeout(run, 2 * 60 * 1000); // after the first read of the sources
   setInterval(run, EVERY_MS);
-  return { run, handle, listFor, editList, forReminders };
+  return { run, handle, listFor, editList, forReminders, streakOf };
 }
 
 module.exports = {

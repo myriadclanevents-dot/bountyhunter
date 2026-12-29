@@ -628,6 +628,8 @@ function parseShop(rows) {
       isDuel: /^duel$/i.test(str(r.deliveredHow)),
       isCodeWord: /^codeword$/i.test(str(r.deliveredHow)),
       isEmoji: /^emoji$/i.test(str(r.deliveredHow)),
+      // "freeze": keeps a citadel cap streak when the buyer misses a week (caps-streaks.js). Automatic.
+      isFreeze: /^freeze$/i.test(str(r.deliveredHow)),
       // "goal": not for sale. Item = the goal's name, Cost = the donated points it needs.
       isGoal: /^goal$/i.test(str(r.deliveredHow))
     };

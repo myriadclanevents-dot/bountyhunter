@@ -1318,13 +1318,22 @@ async function handleComponent(i) {
       return i.update({ content: `🎁 Who gets the gift? You can gift up to **${Math.min(wallet, left)} pts** right now. You only pay after you confirm.`, embeds: [], components: [new ActionRowBuilder().addComponents(picker)] });
     }
     if (item.isPick) return showPickMenu(i, item);
+    let note = '';
+    if (item.isFreeze) {
+      const name = i.member?.displayName || i.user.username;
+      const own = capsBoard?.streakOf({ id: i.user.id, names: [name, capsReminders?.nameOf(i.user.id)].filter(Boolean) });
+      if (!own) return i.update(done('Cap streaks are switched off right now. Nothing was spent.'));
+      if (own.streak < 2) return i.update(done(`You need a cap streak of at least **2 weeks** first. I looked for **${escapeMarkdown(name)}** (your server name) on the cap list. Is your RuneScape name different? Ask an admin to change your server name. Nothing was spent.`));
+      note = `❄️ This protects your cap streak of **${own.streak} weeks** (${escapeMarkdown(own.name)}). It is used by itself the first week you don't cap: your streak then stays the same instead of being lost.` +
+        (own.freezes ? `\nYou already have **${own.freezes}** unused.` : '');
+    }
     const prizes = sheet.getWheel();
     if (item.isWheel && !prizes.length) return i.update({ content: 'The prize wheel has no prizes set up yet. Ask an admin.', components: [], embeds: [] });
     pendingBuys.set(i.user.id, item.item);
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId('bh:buyok').setStyle(ButtonStyle.Success).setLabel(`Buy for ${item.cost} pts`),
       new ButtonBuilder().setCustomId('bh:buyno').setStyle(ButtonStyle.Secondary).setLabel('Cancel'));
-    return i.update({ content: '', embeds: [e.confirmBuyEmbed(item, wallet, item.isWheel ? prizes : null)], components: [row] });
+    return i.update({ content: note, embeds: [e.confirmBuyEmbed(item, wallet, item.isWheel ? prizes : null)], components: [row] });
   }
 
   // A gift: the clannie is chosen, now ask how much.
@@ -1432,10 +1441,22 @@ async function handleComponent(i) {
       return i.editReply({ content: `🎡 You bought a spin for ${res.purchase.cost} pts. ${url ? `It's spinning here: ${url}` : 'You won'} → **${wheelPrize.prize}**. Wallet now: **${wallet} pts**.` });
     }
 
+    if (shopItem?.isFreeze) { // works by itself: nothing for an admin to deliver
+      await sheet.setPurchaseDelivered(res.purchase.id, 'Bot (automatic)');
+      const left = b.balances(sheet.getPoints(), i.user.id, now()).wallet;
+      return i.editReply({ content: `❄️ You bought **${res.purchase.item}** for ${res.purchase.cost} pts. If you miss a week, your cap streak is frozen instead of lost. Wallet now: **${left} pts**.` });
+    }
     await pingAdmins(res.purchase);
     const wallet = b.balances(sheet.getPoints(), i.user.id, now()).wallet;
     return i.editReply({ content: `✅ You bought **${res.purchase.item}** for ${res.purchase.cost} pts. An admin will deliver it. Wallet now: **${wallet} pts**.` });
   }
+}
+
+/** Streak freezes bought so far, for the cap streaks: [{ id, time, playerId, names }]. */
+function streakFreezes() {
+  const items = new Set(sheet.getShop().filter(it => it.isFreeze).map(it => it.item.toLowerCase()));
+  return sheet.getPurchases().filter(p => items.has(String(p.item).trim().toLowerCase()) || /streak[\s-]*freeze/i.test(p.item))
+    .map(p => ({ id: String(p.id), time: Number(p.time), playerId: String(p.playerId), names: [p.player, capsReminders?.nameOf(String(p.playerId))].filter(Boolean).map(String) }));
 }
 
 /** Posts a purchase (or a wheel prize to hand out) in the shop admin channel, with ✅ to mark it delivered. */
@@ -1621,7 +1642,7 @@ client.once(Events.ClientReady, async () => {
   setInterval(tick, 60 * 1000);
   capsFeature = require('./caps').start({ client, sheet, isAdmin, board: week => capsBoard?.listFor(week), edit: o => capsBoard.editList(o) });
   const capsAuto = require('./caps-auto').start({ client, sheet, manual: () => capsFeature.weeks() }); // comparison log + the lists for the board
-  capsBoard = capsStatus.start({ client, sheet, weeks: capsAuto.weeks, raffle: () => capsFeature.weeks().lastWeek });
+  capsBoard = capsStatus.start({ client, sheet, weeks: capsAuto.weeks, raffle: () => capsFeature.weeks().lastWeek, freezes: streakFreezes });
   capsReminders = capsRemind.start({ client, sheet, board: capsBoard.forReminders });
   tick();
   setInterval(() => ensureCommands({ quiet: true }), 5 * 60 * 1000);

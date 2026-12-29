@@ -279,6 +279,34 @@ const interaction = (extra = {}) => ({ user: { id: '55555', tag: 'x' }, member: 
     assert.deepEqual(tab.map(r => [r.action, r.player, r.admin, r.adminId, r.week]), [['added', 'Newbie', 'Dio', '5', span.from], ['removed', 'Newbie', 'Other', '6', span.from]]);
   });
 
+  await test('streak freeze: kept without +1, one per missed week, bought in time, given back after a late screenshot', async () => {
+    const W = 7 * 24 * H, w = (i, names) => ({ from: span.to + i * W, to: span.to + (i + 1) * W, names });
+    const buy = (id, i, names) => ({ id, time: span.to + i * W + H, playerId: '5', names });
+    const go = (weeks, fz) => weeks.reduce((s, n, i) => st.update(st.read(JSON.stringify(s)), w(i, n), fz), null);
+    const two = [['Ann'], ['Ann']];
+    assert.deepEqual(st.after(go([...two, []], [buy('P1', 2, ['x | Ann'])])), { Ann: 2 }); // frozen: not 3, not lost
+    assert.deepEqual(st.after(go([...two, [], ['Ann']], [buy('P1', 0, ['Ann'])])), { Ann: 3 }); // and it goes on
+    assert.deepEqual(st.after(go([...two, [], []], [buy('P1', 0, ['Ann'])])), {}); // one freeze = one week
+    assert.deepEqual(st.after(go([...two, [], []], [buy('P1', 0, ['Ann']), buy('P2', 0, ['Ann'])])), { Ann: 2 });
+    assert.deepEqual(st.after(go([...two, []], [buy('P1', 3, ['Ann'])])), {}); // bought after the reset: too late
+    assert.deepEqual(st.after(go([...two, []], [buy('P1', 0, ['Bob'])])), {}); // someone else's
+    assert.deepEqual(st.after(go([['Ann'], []], [buy('P1', 0, ['Ann'])])), {}); // no streak yet: freeze not spent
+    const late = st.update(go([...two, []], [buy('P1', 0, ['Ann'])]), w(2, ['Ann']), [buy('P1', 0, ['Ann'])]);
+    assert.deepEqual([st.after(late), late.frozen, late.used], [{ Ann: 3 }, [], []]);
+
+    const raw = { Cap_Status_Channel_ID: '77777', Cap_Streaks: JSON.stringify(go(two, [])) };
+    const x = setup(raw);
+    const at = (i, final, names) => ({ span: { from: span.to + i * W, to: span.to + (i + 1) * W }, rows: names.map(n => row(n, true, false, null, false)), final });
+    const b = c.start({ client: x.client, sheet: x.sheet, now: () => span.to + 3 * W + H, freezes: () => [buy('P1', 0, ['Ann']), buy('P2', 3, ['Ann'])],
+      weeks: () => ({ live: at(3, false, ['Zed']), last: at(2, true, ['Zed']), readAt: span.to + 3 * W + H }) });
+    await b.run();
+    assert.deepEqual(b.streakOf({ id: '5', names: ['Ann'] }), { name: 'Ann', streak: 2, freezes: 1 });
+    assert.equal(b.streakOf({ id: '6', names: ['Zed'] }).streak, 2);
+    assert.equal(b.streakOf({ id: '7', names: ['Nobody'] }).streak, 0);
+    const view = c.weekView(at(2, true, ['Zed']), '9', { frozen: [{ name: 'Ann', streak: 2 }] });
+    assert.ok(view.card.facts.includes('Streak saved by a freeze: Ann (2)'));
+  });
+
   await test('screenshot channel: points to the board while it is on', () => {
     const w = { start: span.from, names: ['A'] };
     assert.match(caps.weekEmbed(w, { boardId: '77777' }).description, /<#77777>/);

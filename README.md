@@ -146,7 +146,9 @@ approved screenshots (📷) for people it missed. The board shows last week's ca
 the raffle, Copy names and the Cappers tab all use that same list. Citadel Tracker and Adventurer's Log stay comparison only.
 The lists are picture cards (`caps-card.js`; the raffle wheel uses the same colours) with normal text and a **Post a screenshot** button below.
 Each name shows its **streak** 🔥 = weeks in a row on that list (`caps-streaks.js`), counted from the first citadel week of 2027 on (reset of about 1 January), also while the board is off.
-A missed week resets it, and so does a changed RSN; weeks the bot itself did not see are skipped.
+**Streak freeze:** a Shop row with Delivered How = `freeze`. The buyer needs a streak of 2+; it is spent by itself in the first missed week (bought before that week's reset):
+the streak stays the same (+0). A late 👍 for that week gives it back. Spent freezes are kept in `Cap_Streaks`.
+A missed week without a freeze resets it, and so does a changed RSN; weeks the bot itself did not see are skipped.
 `/caps add` and `/caps remove` (Manage Server only) put a name on the list by hand (✍️), for this week or for last week until its raffle is drawn.
 Who added or removed what is in the **Cap Log** tab (time, admin, action, player, week); the bot itself uses `Cap_Added` (last 8 weeks). Names from RSClanTrack or a screenshot can't be removed.
 **Cap reminders (`caps-remind.js`):** 🔔 **Remind me to cap** on the board, or `/capreminder`. The player answers a DM with their current time

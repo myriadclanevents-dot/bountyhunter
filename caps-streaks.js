@@ -3,6 +3,8 @@
  * Cap streaks: how many weeks in a row someone has been on the citadel cap list.
  * Pure. State (Settings Cap_Streaks, bot-written): { from, names, base }
  *   from/names = the last finished week and who was on it, base = everyone's streak BEFORE that week.
+ *   frozen = streaks kept by a streak freeze in that week [{ name, id }], used = ids of freezes spent in older weeks.
+ * A freeze (bought in the Bounty shop) is spent when someone with a streak of 2+ misses a week: the streak stays, +0.
  * Keeping them apart lets a late 👍 for last week still count.
  * Counting starts with the first citadel week of 2027 (START); earlier weeks never count.
  * Weeks the bot did not see at all neither add to a streak nor break it.
@@ -27,20 +29,35 @@ function read(raw) {
     const s = JSON.parse(String(raw || ''));
     if (!s || !Number.isFinite(s.from) || !Array.isArray(s.names) || !counts(s.from)) return null;
     const base = Object.fromEntries(Object.entries(s.base || {}).filter(([, v]) => Number.isInteger(v) && v > 0));
-    return { from: s.from, names: s.names.map(String), base };
+    const frozen = (Array.isArray(s.frozen) ? s.frozen : []).filter(f => f && f.name && f.id).map(f => ({ name: String(f.name), id: String(f.id) }));
+    return { from: s.from, names: s.names.map(String), base, frozen, used: Array.isArray(s.used) ? s.used.map(String) : [] };
   } catch (_) { return null; }
 }
 
-/** Everyone's streak after the last finished week: { name: weeks }. */
-const after = state => Object.fromEntries((state?.names || []).map(n => [n, lookup(state.base, n) + 1]));
+/** Everyone's streak after the last finished week: { name: weeks }. A frozen streak stays what it was. */
+const after = state => Object.fromEntries([
+  ...(state?.frozen || []).map(f => [f.name, lookup(state.base, f.name)]),
+  ...(state?.names || []).map(n => [n, lookup(state.base, n) + 1])]);
 
-/** Takes in the last finished week { from, names }; a newer one than saved moves the streaks on. */
-function update(state, last) {
+/** Who missed the week with a streak of 2+ and has a freeze bought before it ended. freezes: [{ id, time, names }]. */
+function freeze({ base, names, used }, to, freezes) {
+  const taken = new Set(used), out = [];
+  for (const [name, v] of Object.entries(base)) {
+    if (v < 2 || names.some(n => same(n, name))) continue;
+    const f = freezes.find(x => !taken.has(x.id) && x.time < to && x.names.some(n => same(n, name)));
+    if (f) { taken.add(f.id); out.push({ name, id: f.id }); }
+  }
+  return out;
+}
+
+/** Takes in the last finished week { from, to, names }; a newer one than saved moves the streaks on. */
+function update(state, last, freezes = []) {
+  const week = (base, used) => { const s = { from: last.from, names: [...last.names], base, used }; return { ...s, frozen: freeze(s, last.to ?? last.from + 7 * DAY, freezes) }; };
   if (!last || !counts(last.from)) return state;
-  if (!state) return { from: last.from, names: [...last.names], base: {} };
-  if (Math.abs(last.from - state.from) < DAY) return { ...state, names: [...last.names] };
+  if (!state) return week({}, []);
+  if (Math.abs(last.from - state.from) < DAY) return { ...week(state.base, state.used || []), from: state.from }; // a late screenshot gives the freeze back
   if (last.from < state.from) return state;
-  return { from: last.from, names: [...last.names], base: after(state) };
+  return week(after(state), [...(state.used || []), ...(state.frozen || []).map(f => f.id)]);
 }
 
 /** Streaks of two weeks or more that end if the person does not cap this week: [{ name, streak }]. */

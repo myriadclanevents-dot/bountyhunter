@@ -193,7 +193,9 @@ function start({ client, sheet, board, now = Date.now }) {
   }
 
   setInterval(() => tick().catch(err => console.error(`❌ Cap reminders failed: ${err.message}`)), 60 * 1000);
-  return { handle, handleDM, tick };
+  /** The RuneScape name someone gave for their reminder, or ''. */
+  const nameOf = id => load()?.[id]?.n || '';
+  return { handle, handleDM, tick, nameOf };
 }
 
 module.exports = { parseClock, parseWhen, offsetFrom, lastDue, read, commandFor, start, OPEN_ID, STOP_ID };
