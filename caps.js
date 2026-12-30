@@ -3,7 +3,8 @@
 // Players post their entry in Cap_Log_Channel_ID. Once an admin (Approvers tab or
 // Manage Server) gives it a 👍, the poster is on that week's list (one entry per
 // person per week, under the RuneScape name they gave the bot in DM (caps-remind.js),
-// else their server nickname). An entry counts for the week it
+// else their server nickname). Someone with two accounts posts one screenshot per account with
+// the account's name as text (only names on the clan member list are recognised). An entry counts for the week it
 // was POSTED in. Weeks run reset → reset, using RSClanTrack's guess of the weekly
 // citadel reset (only the time is read from RSClanTrack; nobody is counted from it).
 //
@@ -92,12 +93,50 @@ function weekPlan(state, now, reset = DEFAULT_RESET) {
 /** 👍 in any skin tone (not a custom emoji). */
 const isEntryEmoji = emoji => Boolean(emoji && !emoji.id && String(emoji.name || '').startsWith('👍'));
 
-/** Approved entries [{ userId, name, t }] → names, one per person (first entry wins), in posting order. */
+/**
+ * Approved entries [{ userId, name, t, named, sure }] → names, in posting order, every name once.
+ * named = the post says which account it is: every account counts. Posts without a name count once per person, and next to
+ * named ones only if we are sure (sure) that it is another account: a server name like "Bob" could be the same account again.
+ */
 function entryNames(entries) {
-  const seen = new Set(), names = new Set(); // two accounts with the same name = one entry
-  return [...entries].sort((a, b) => a.t - b.t).filter(e => !seen.has(e.userId) && seen.add(e.userId))
-    .filter(e => !names.has(key(e.name)) && names.add(key(e.name))).map(e => e.name);
+  const list = [...entries].sort((a, b) => a.t - b.t);
+  const seen = new Set(), names = new Set();
+  return list.filter(e => {
+    if (e.named) return true;
+    const accounts = list.filter(x => x.named && x.userId === e.userId);
+    return !seen.has(e.userId) && seen.add(e.userId) && (!accounts.length || (e.sure && !accounts.some(x => same(x.name, e.name))));
+  }).filter(e => !names.has(key(e.name)) && names.add(key(e.name))).map(e => e.name);
 }
+
+const plain = s => String(s).toLowerCase().replace(/https?:\S+|<[^>]*>/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+const FILLER = new Set(('a acc account alt and as at cap capped capping caps char character citadel did done for from here i igname ign in is just main my name on proof rs rsn ' +
+  'screenshot second the this today toon week weekly with').split(' '));
+/**
+ * The account a post is about: "Account2", "Account2 capped!", "my alt: Account2" → the clan member's name, else ''.
+ * Apart from such words the text must be exactly the name, so a normal sentence never counts for someone else.
+ */
+function accountIn(text, members) {
+  const byName = new Map(members.map(n => [plain(n), n]));
+  for (const line of [text, ...String(text).split('\n')]) {
+    const words = plain(line).split(' ').filter(Boolean);
+    if (!words.length || words.length > 20) continue;
+    let from = 0, to = words.length;
+    while (from < words.length && FILLER.has(words[from])) from++;
+    while (to > from && FILLER.has(words[to - 1])) to--;
+    // Longest first: a filler word can be part of the name ("The Johnsonn").
+    for (let len = words.length; len > 0; len--) {
+      for (let a = 0; a + len <= words.length; a++) {
+        if (a > from || a + len < to) continue; // would leave out a word that means something
+        const hit = byName.get(words.slice(a, a + len).join(' '));
+        if (hit) return hit;
+      }
+    }
+  }
+  return '';
+}
+
+/** Saved clan member list (Settings Cap_Members, bot-written): names joined with commas. */
+const readMembers = raw => String(raw ?? '').split(',').map(n => n.trim()).filter(Boolean);
 
 /** A screenshot on the entry: an image attachment, or an image link Discord shows as a picture. */
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp|bmp|heic)(\?|$)/i;
@@ -143,7 +182,7 @@ function weekEmbed({ start, end = null, names, partial }, { reset = DEFAULT_RESE
   const header = boardId ? (end
     ? `**Final.** Week ${ts(span.from)} → ${ts(span.to)}.\nThe full list is in <#${boardId}>. Below: the ${list.length} approved screenshot${list.length === 1 ? '' : 's'}. The raffle draws from the full list.`
     : `The list of cappers is in <#${boardId}>. **On it? Then you don't need to post here.**\n` +
-      `Capped but not on it? Post a **screenshot** of your cap here before the reset, about ${ts(span.to)} (${ts(span.to, 'R')}). It counts once an admin gives it 👍 (a post without a screenshot gets 📷 and does not count).\nMissing every week? [Check your in-game settings](${HELP_URL}).\nIs your server name not your RuneScape name? Send me a DM: \`name\` and your RuneScape name.\n\n**Approved screenshots this week:**`)
+      `Capped but not on it? Post a **screenshot** of your cap here before the reset, about ${ts(span.to)} (${ts(span.to, 'R')}). It counts once an admin gives it 👍 (a post without a screenshot gets 📷 and does not count).\nMissing every week? [Check your in-game settings](${HELP_URL}).\nIs your server name not your RuneScape name? Send me a DM: \`name\` and your RuneScape name.\n**Two accounts?** Post one screenshot per account, with the account name as text.\n\n**Approved screenshots this week:**`)
     : end
     ? `**Final: ${count}.** Week ${ts(span.from)} → ${ts(span.to)}.`
     : `**${count} so far.** Week started ${ts(span.from)}, next reset about ${ts(span.to)} (${ts(span.to, 'R')}).\n` +
@@ -171,7 +210,7 @@ function readLastWeek(raw) {
   try {
     const w = JSON.parse(String(raw || ''));
     if (w && Array.isArray(w.names) && Number.isFinite(w.start)) {
-      return { start: w.start, end: Number(w.end) || null, names: w.names.map(String), messageId: String(w.messageId || ''), winners: Array.isArray(w.winners) ? w.winners.map(String) : [], partial: Boolean(w.partial), ...(w.v === 2 ? { v: 2 } : {}), ...(w.channelId ? { channelId: String(w.channelId) } : {}) };
+      return { start: w.start, end: Number(w.end) || null, names: w.names.map(String), messageId: String(w.messageId || ''), winners: Array.isArray(w.winners) ? w.winners.map(String) : [], partial: Boolean(w.partial), ...(w.v === 2 ? { v: 2 } : {}), ...(w.channelId ? { channelId: String(w.channelId) } : {}), ...(w.posts && typeof w.posts === 'object' ? { posts: w.posts } : {}) };
     }
   } catch (_) { /* none */ }
   return null;
@@ -275,7 +314,8 @@ const dateText = ms => `<t:${Math.floor(ms / 1000)}:D>`;
  */
 /** edit({ from, name, by, who, remove }) → answer text: /caps add and remove, done by the citadel board. */
 /** rsName(userId) → the RuneScape name someone gave in DM, or ''. */
-function start({ client, sheet, isAdmin, rsName = () => '', board = () => undefined, edit = async () => 'The citadel board is switched off, so there is no list to change.' }) {
+/** fetchMembers() → the clan member list, [] if it can't be read. */
+function start({ client, sheet, isAdmin, rsName = () => '', fetchMembers = async () => [], board = () => undefined, edit = async () => 'The citadel board is switched off, so there is no list to change.' }) {
   let drawing = 0; // real draws going on: last week's list is locked
   const savedRows = new Map(); // weekId -> row last sent to the Cappers tab
   let shownBoard = null;       // board channel the messages were last written for
@@ -286,6 +326,9 @@ function start({ client, sheet, isAdmin, rsName = () => '', board = () => undefi
   let lastWeek;        // undefined = not read yet
   let running = false;
   let again = false;   // something changed while a run was going: run once more
+  let members = [];          // clan member names, to recognise the account in a post
+  let membersLoaded = false;
+  let membersAt = 0;
   const unsaved = new Map(); // weekId -> row the sheet hasn't taken yet (retried every run)
   let sheetWarned = false;
   let savedOnce = false;
@@ -298,6 +341,18 @@ function start({ client, sheet, isAdmin, rsName = () => '', board = () => undefi
     resetReadAt = Date.now();
     const g = await fetchResetGuess(clanId).catch(err => { console.warn(`⚠️ Cappers log: can't read RSClanTrack's reset guess (${err.message}); using ${resetText(reset)}.`); return null; });
     if (g) { if (g.day !== reset.day || g.hour !== reset.hour || g.minute !== reset.minute) console.log(`🏰 Cappers log: weekly reset ${resetText(g)}.`); reset = g; }
+  }
+
+  /** The clan member list: saved, so a restart or a site that is down doesn't change names; read again every 6 h (after a failure every 30 min). */
+  async function refreshMembers() {
+    if (!membersLoaded) { members = readMembers(sheet.getRawSettings().Cap_Members); membersLoaded = true; }
+    if (Date.now() < membersAt) return;
+    const list = await fetchMembers().catch(() => []);
+    membersAt = Date.now() + (list.length ? 6 * 3600 * 1000 : 30 * 60 * 1000);
+    if (!list.length) { console.warn(`⚠️ Cappers log: can't read the clan member list now; using the saved one (${members.length} names).`); return; }
+    const changed = !sameNames(list, members);
+    members = list;
+    if (changed) await Promise.resolve(sheet.setSetting('Cap_Members', sorted(list).join(','))).catch(() => {});
   }
 
   /** Saves week rows in the Cappers tab; anything that fails is tried again next run. */
@@ -335,11 +390,11 @@ function start({ client, sheet, isAdmin, rsName = () => '', board = () => undefi
   };
 
   /**
-   * Approved entries posted in [from, to) → { names (one per person), aliases (see weekEmbed) }.
-   * locked: names of a week whose raffle was drawn. Someone on it under their server name keeps that name, so a winner can't come back under another one.
+   * Approved entries posted in [from, to) → { names, aliases (see weekEmbed), posts (message id → name) }.
+   * drawn: a week whose raffle was drawn. Its posts keep the name they had, so a winner can't come back under another one.
    */
-  async function scanWeek(channel, from, to, locked = []) {
-    const aliases = new Map();
+  async function scanWeek(channel, from, to, drawn = null) {
+    const locked = drawn?.names || [], aliases = new Map(), posts = {};
     const adminCache = new Map();
     const admin = async id => { if (!adminCache.has(id)) adminCache.set(id, await isAdmin(channel.guild, id).catch(() => false)); return adminCache.get(id); };
     const nameCache = new Map();
@@ -348,8 +403,7 @@ function start({ client, sheet, isAdmin, rsName = () => '', board = () => undefi
         const m = await channel.guild?.members.fetch(user.id).catch(() => null);
         const nick = m?.displayName || user.globalName || user.username, given = rsName(user.id);
         const name = given && !(locked.includes(nick) && !locked.includes(given)) ? given : nick;
-        if (name !== nick && !same(nick, name)) aliases.set(name, nick);
-        nameCache.set(user.id, name);
+        nameCache.set(user.id, { nick, name, sure: Boolean(given) || members.some(n => same(n, nick)) });
       }
       return nameCache.get(user.id);
     };
@@ -368,15 +422,20 @@ function start({ client, sheet, isAdmin, rsName = () => '', board = () => undefi
           let ok = false;
           for (const u of users?.values() || []) if (!u.bot && await admin(u.id)) { ok = true; break; }
           if (!ok) continue;
-          if (hasScreenshot(m)) entries.push({ userId: m.author.id, name: await nameOf(m.author), t: m.createdTimestamp });
-          else if (!m.reactions.cache.get(NO_SHOT_EMOJI)?.me) await m.react(NO_SHOT_EMOJI).catch(() => {}); // 👍 but no screenshot: doesn't count
+          if (hasScreenshot(m)) {
+            const who = await nameOf(m.author), account = accountIn(m.content || '', members), kept = drawn?.posts?.[m.id];
+            const name = kept || account || who.name;
+            posts[m.id] = name;
+            if (!same(who.nick, name)) aliases.set(name, who.nick);
+            entries.push({ userId: m.author.id, name, t: m.createdTimestamp, named: kept ? kept !== who.name : Boolean(account), sure: who.sure });
+          } else if (!m.reactions.cache.get(NO_SHOT_EMOJI)?.me) await m.react(NO_SHOT_EMOJI).catch(() => {}); // 👍 but no screenshot: doesn't count
           break;
         }
       }
       after = [...batch.keys()].reduce((a, b) => (BigInt(b) > BigInt(a) ? b : a));
       if (batch.size < 100 || newest >= to) break;
     }
-    return { names: entryNames(entries), aliases };
+    return { names: entryNames(entries), aliases, posts };
   }
 
   /** Re-reads the channel and updates the messages. Returns an error text or ''. */
@@ -395,6 +454,7 @@ function start({ client, sheet, isAdmin, rsName = () => '', board = () => undefi
     try {
       loadSaved();
       await refreshReset(s.clanId);
+      await refreshMembers();
       const channel = await client.channels.fetch(s.channelId).catch(() => null);
       if (!channel?.send || !channel.messages) { console.error('⚠️ Cappers log: the bot cannot see or post in Cap_Log_Channel_ID.'); return 'the bot cannot see or post in Cap_Log_Channel_ID'; }
       const t = Date.now();
@@ -404,7 +464,7 @@ function start({ client, sheet, isAdmin, rsName = () => '', board = () => undefi
       let justFinished = false;
 
       if (state && plan.finish) {
-        const { names: found, aliases } = await scanWeek(channel, state.start, plan.finish.end);
+        const { names: found, aliases, posts } = await scanWeek(channel, state.start, plan.finish.end);
         const f = { ...state, end: plan.finish.end, names: found };
         const files = f.names.length > 60 ? [{ attachment: Buffer.from(sorted(f.names).join('\n'), 'utf8'), name: 'cappers.txt' }] : [];
         const payload = { embeds: [weekEmbed(f, { reset, boardId, aliases })], files, components: [drawRow()], allowedMentions: NO_PINGS };
@@ -415,7 +475,7 @@ function start({ client, sheet, isAdmin, rsName = () => '', board = () => undefi
         // Pinned: this week + the last finished week (with its draw button). The week before that is unpinned.
         await pin(finalMsg, true);
         if (lastWeek?.messageId) await pin(await channel.messages.fetch(lastWeek.messageId).catch(() => null), false);
-        lastWeek = { v: 2, start: f.start, end: f.end, names: f.names, messageId: finalMsg?.id || '', winners: [], partial: false, channelId: s.channelId };
+        lastWeek = { v: 2, start: f.start, end: f.end, names: f.names, messageId: finalMsg?.id || '', winners: [], partial: false, channelId: s.channelId, posts };
         await sheet.setSetting('Cap_Last_Week', JSON.stringify(lastWeek));
         await saveRows([rowOf(lastWeek, 'final')]);
         console.log(`🏰 Citadel week finished: ${f.names.length} entries.`);
@@ -427,10 +487,10 @@ function start({ client, sheet, isAdmin, rsName = () => '', board = () => undefi
       // Also re-read once when Cap_Log_Channel_ID has changed since: the saved list came from another channel.
       const moved = lastWeek?.channelId !== s.channelId;
       if (!justFinished && lastWeek?.v === 2 && lastWeek.end && (moved || t - lastWeek.end < 3 * DAY)) {
-        const { names, aliases } = await scanWeek(channel, lastWeek.start, lastWeek.end, lastWeek.winners.length ? lastWeek.names : []);
-        if (!sameNames(names, lastWeek.names) || !fixedOnce || moved) {
-          const changedNames = !sameNames(names, lastWeek.names);
-          lastWeek = { ...lastWeek, names, channelId: s.channelId };
+        const { names, aliases, posts } = await scanWeek(channel, lastWeek.start, lastWeek.end, lastWeek.winners.length ? lastWeek : null);
+        const changedNames = !sameNames(names, lastWeek.names) || JSON.stringify(posts) !== JSON.stringify(lastWeek.posts || {});
+        if (changedNames || !fixedOnce || moved) {
+          lastWeek = { ...lastWeek, names, channelId: s.channelId, posts };
           const m = lastWeek.messageId ? await channel.messages.fetch(lastWeek.messageId).catch(() => null) : null;
           if (m) await m.edit({ embeds: [weekEmbed(lastWeek, { reset, boardId, aliases })], components: [drawRow()] }).catch(() => {});
           if (changedNames || moved) { await sheet.setSetting('Cap_Last_Week', JSON.stringify(lastWeek)); await saveRows([rowOf(lastWeek, 'final')]); }
@@ -482,6 +542,7 @@ function start({ client, sheet, isAdmin, rsName = () => '', board = () => undefi
   client.on(Events.MessageReactionAdd, onReaction);
   client.on(Events.MessageReactionRemove, onReaction);
   client.on(Events.MessageReactionRemoveAll, message => nudge(message?.channelId));
+  client.on(Events.MessageUpdate, (_, message) => { if (message?.author && !message.author.bot) nudge(message.channelId); }); // the account name was added or corrected
   client.on(Events.MessageDelete, message => { if (!message?.author?.bot) nudge(message?.channelId); });
 
   const ephemeral = p => ({ ...p, flags: MessageFlags.Ephemeral, allowedMentions: NO_PINGS });
@@ -585,6 +646,6 @@ function start({ client, sheet, isAdmin, rsName = () => '', board = () => undefi
 }
 
 module.exports = {
-  readState, readLastWeek, weekPlan, hasScreenshot, weekEmbed, sorted, drawWinner, isEntryEmoji, entryNames,
+  readState, readLastWeek, weekPlan, hasScreenshot, weekEmbed, sorted, drawWinner, isEntryEmoji, entryNames, accountIn, readMembers,
   weekRow, readCapSettings, copyPayload, longDate, wheelSubtitle, WHEEL_TITLE, parseResetGuess, fetchResetGuess, resetBefore, weekSpan, resetText, DEFAULT_RESET, start, command: command.toJSON(), CAP_TITLE, HELP_URL
 };

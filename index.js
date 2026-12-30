@@ -1640,7 +1640,7 @@ client.once(Events.ClientReady, async () => {
   wb.refreshBoard();
   console.log(`🎯 Goal whiteboard: ${!wb.enabled() ? 'OFF (Settings: Whiteboard_Enabled is not TRUE)' : sheet.goalsReady() ? `${sheet.getGoals().filter(g => g.status === 'active').length} active goals` : 'OFF (the sheet runs an Apps Script without the Goals tab)'}.`);
   setInterval(tick, 60 * 1000);
-  capsFeature = require('./caps').start({ client, sheet, isAdmin, rsName: id => capsReminders?.givenName(id) || '', board: week => capsBoard?.listFor(week), edit: o => capsBoard.editList(o) });
+  capsFeature = require('./caps').start({ client, sheet, isAdmin, rsName: id => capsReminders?.givenName(id) || '', fetchMembers: () => require('./caps-adv').fetchMembers(String(sheet.getRawSettings().Cap_Clan_Name || '').trim() || 'Myriad'), board: week => capsBoard?.listFor(week), edit: o => capsBoard.editList(o) });
   const capsAuto = require('./caps-auto').start({ client, sheet, manual: () => capsFeature.weeks() }); // comparison log + the lists for the board
   capsBoard = capsStatus.start({ client, sheet, weeks: capsAuto.weeks, raffle: () => capsFeature.weeks().lastWeek, freezes: streakFreezes });
   capsReminders = capsRemind.start({ client, sheet, board: capsBoard.forReminders, onName: () => capsFeature.run() });

@@ -182,6 +182,51 @@ const T = Date.UTC(2026, 11, 12, 22);
     global.fetch = realFetch;
   });
 
+  await test('account name in the text: only clan members, other words around it are fine, sentences are not', () => {
+    const m = ['Account1', 'Account2', 'The Johnsonn', 'Zez-ima', 'S B A', 'Max', 'Main'];
+    for (const [s, v] of [['Account1', 'Account1'], ['account2 capped!', 'Account2'], ['my alt: **Account2**', 'Account2'], ['The Johnsonn', 'The Johnsonn'], ['the johnsonn done', 'The Johnsonn'], ['zez ima', 'Zez-ima'], ['s_b_a', 'S B A'],
+      ['capped this week\nAccount2', 'Account2'], ['<@123> Account1 https://x.y/a.png', 'Account1'], ['Max', 'Max'],
+      ['thanks max', ''], ['Account1 Account2', ''], ['done', ''], ['my cap', ''], ['Acount1', ''], ['', ''], ['😀', '']]) assert.equal(c.accountIn(s, m), v, s);
+    assert.equal(c.accountIn('Account1', []), '');
+    assert.deepEqual(c.readMembers('A b, C'), ['A b', 'C']); assert.deepEqual(c.readMembers(undefined), []);
+  });
+
+  await test('entries of one person: every named account once; a post without a name only when it is surely another account', () => {
+    const e = (name, t, named = false, sure = false, userId = '1') => ({ userId, name, t, named, sure });
+    assert.deepEqual(c.entryNames([e('Main', 1, true), e('Alt', 2, true), e('alt', 3, true)]), ['Main', 'Alt']);
+    assert.deepEqual(c.entryNames([e('Bob', 1), e('Main', 2, true)]), ['Main']);
+    assert.deepEqual(c.entryNames([e('Main', 1, false, true), e('Alt', 2, true)]), ['Main', 'Alt']);
+    assert.deepEqual(c.entryNames([e('Dio | Main', 1, false, true), e('Main', 2, true)]), ['Main']);
+    assert.deepEqual(c.entryNames([e('Bob', 1), e('Bob', 2)]), ['Bob']);
+  });
+
+  await test('two accounts in the channel: both listed; saved member list after a restart; a drawn week ignores later edits', async () => {
+    const realFetch = global.fetch; global.fetch = async () => { throw new Error('offline'); };
+    const { SnowflakeUtil } = require('discord.js');
+    const start = c.resetBefore(Date.now()), W = 7 * DAY, posts = new Map(), own = new Map(); let n = 0;
+    const shot = (uid, t, content) => { const id = SnowflakeUtil.generate({ timestamp: t }).toString(); const m = { id, content, author: { id: uid }, createdTimestamp: t, attachments: new Map([['1', { contentType: 'image/png' }]]), embeds: [],
+      reactions: { cache: new Map([['x', { emoji: { name: '👍' }, users: { fetch: async () => new Map([['adm', { id: 'adm' }]]) } }]]) } }; posts.set(id, m); return m; };
+    const mk = (id, p) => ({ id, pinned: true, last: p, async edit(q) { this.last = q; } });
+    const channel = { guild: { members: { fetch: async () => ({ displayName: 'Bob' }) } }, async send(p) { const m = mk(`own${++n}`, p); own.set(m.id, m); return m; },
+      messages: { fetch: async q => (typeof q === 'string' ? own.get(q) : new Map([...posts].filter(([id]) => BigInt(id) > BigInt(q.after)))) } };
+    const raw = { Cap_Log_Channel_ID: '12345' };
+    const boot = list => c.start({ client: { on() {}, channels: { fetch: async () => channel } }, isAdmin: async () => true, rsName: () => 'Account1', fetchMembers: async () => list,
+      sheet: { getRawSettings: () => raw, isAvailable: () => true, setSetting: async (k, v) => { raw[k] = v; return { ok: true }; }, saveCapWeek: async () => ({ ok: true }) } });
+    shot('1', start + 1, ''); shot('1', start + 2, 'Account2 capped!'); shot('1', start + 3, 'account2');
+    let f = boot(['Account1', 'Account2']); assert.equal(await f.run(), '');
+    assert.deepEqual(f.weeks().state.names, ['Account1', 'Account2']); assert.equal(raw.Cap_Members, 'Account1,Account2');
+    assert.match(own.get(f.weeks().state.messageId).last.embeds[0].description, /Account2 \(server name: Bob\)/);
+    f = boot([]); await f.run(); assert.deepEqual(f.weeks().state.names, ['Account1', 'Account2']); // restart, site down
+    // last week: approved as Account2, raffle drawn, then the text is edited
+    const old = shot('1', start - DAY, 'Account2');
+    const week = o => { raw.Cap_Last_Week = JSON.stringify({ v: 2, start: start - W, end: start, names: ['Account2'], messageId: '', winners: [], channelId: '99999', posts: { [old.id]: 'Account2' }, ...o }); };
+    old.content = '';
+    week({ winners: ['Account2'] }); f = boot([]); await f.run(); assert.deepEqual(f.weeks().lastWeek.names, ['Account2']);
+    week({}); f = boot([]); await f.run(); assert.deepEqual(f.weeks().lastWeek.names, ['Account1']); // not drawn: follows the post
+    assert.deepEqual(c.readLastWeek(raw.Cap_Last_Week).posts, { [old.id]: 'Account1' });
+    global.fetch = realFetch;
+  });
+
   console.log(`✅ caps: ${passed} tests passed`);
   process.exit(0); // start() keeps timers running
 })().catch(() => process.exit(1));

@@ -59,6 +59,12 @@ async function httpGet(url) {
   }
 }
 
+/** The official clan member list → names ([] = could not be read). */
+async function fetchMembers(clanName, get = httpGet) {
+  const r = await get(`${BASE}/m=clan-hiscores/members_lite.ws?clanName=${encodeURIComponent(clanName)}`);
+  return r.status === 200 ? parseMembers(r.text) : [];
+}
+
 function createReader({ clanName = 'Myriad', get = httpGet, now = Date.now } = {}) {
   const players = new Map(); // key -> { name, okAt, since, hiddenAt, member }
   const caps = new Map();    // key -> { name, times: Set(ms) }
@@ -131,8 +137,7 @@ function createReader({ clanName = 'Myriad', get = httpGet, now = Date.now } = {
   /** One request. Returns how long to wait before the next one (ms). */
   async function tick() {
     if (now() - membersAt > MEMBERS_MS) {
-      const r = await get(`${BASE}/m=clan-hiscores/members_lite.ws?clanName=${encodeURIComponent(clanName)}`);
-      const names = r.status === 200 ? parseMembers(r.text) : [];
+      const names = await fetchMembers(clanName, get);
       if (!names.length) return PAUSE_MS;
       membersAt = now();
       const listed = new Set(names.map(key));
@@ -194,4 +199,4 @@ function startReader(reader, enabled) {
   setTimeout(loop, 90 * 1000);
 }
 
-module.exports = { parseMembers, parseFeed, createReader, startReader, GAP_MS, PAUSE_MS };
+module.exports = { parseMembers, fetchMembers, parseFeed, createReader, startReader, GAP_MS, PAUSE_MS };

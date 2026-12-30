@@ -135,7 +135,9 @@ Entries are **manual** (since 23 Dec 2026; RSClanTrack and the Citadel Tracker b
 - Players post a **screenshot** of their cap in the cappers channel (`Cap_Log_Channel_ID`). A post without an image does not count, even with a 👍: the bot reacts 📷 on it (needs *Add Reactions*).
 - An admin (anyone in the Approvers tab, or with *Manage Server*) gives it a 👍 (any skin tone): from then on it counts.
   Removing the 👍 (or deleting the message) takes it off again.
-- One entry per person per week, listed under the RuneScape name they gave the bot in DM (`name Zezima`, no reminder needed; Settings `Cap_Names`), else their **server nickname**.
+- **Two accounts:** one screenshot per account, with the account name as text (`Account2`, `Account2 capped!`). Only names on the official clan member list are
+  recognised (read every 6 hours, kept in `Cap_Members`); with any other text the post counts as one without a name. Reminders check one account.
+- Without a name in the text: one entry per person per week, listed under the RuneScape name they gave the bot in DM (`name Zezima`, no reminder needed; Settings `Cap_Names`), else their **server nickname**.
   If the two look different, the list in the channel shows both, so an admin can spot a mistake. A new name does not move an existing streak.
 - An entry counts for the week it was **posted** in. Weeks run reset → reset; the reset time is
   RSClanTrack's guess (read from the clan page every 6 hours, default Fri 21:57 UTC).
@@ -196,7 +198,7 @@ click again for a 2nd / 3rd prize.
 | `Cap_Owner_IDs` | Citadel owner(s): people and/or roles (IDs, comma separated) who may use `/citadel`, besides Manage Server. |
 | `Cap_Reminder_IDs` | People (user IDs, comma separated) who get the weekly check DM. Empty = no DMs. |
 | `Cap_Reminder_Time` | Day and time of that DM, 24-hour clock, **UTC**, e.g. `Saturday 12:00` (the default). |
-| `Cap_Status_Messages`, `Cap_Citadel_Needs`, `Cap_Reminder_Sent`, `Cap_Streaks`, `Cap_Added`, `Cap_Player_Reminders`, `Cap_Names`, `Cap_Week_Counts` | Written by the bot. Don't edit. |
+| `Cap_Status_Messages`, `Cap_Citadel_Needs`, `Cap_Reminder_Sent`, `Cap_Streaks`, `Cap_Added`, `Cap_Player_Reminders`, `Cap_Names`, `Cap_Members`, `Cap_Week_Counts` | Written by the bot. Don't edit. |
 | `Cap_RSClanTrack_Clan_ID` | The number in the RSClanTrack clan URL, only used to read the weekly reset time. Optional, default `3313` (Myriad). |
 | `Cap_Week_State` | Written by the bot (this week's list). Don't edit; delete the value to start fresh. |
 | `Cap_Last_Week` | Written by the bot (last finished week + its raffle winners). Don't edit. |
