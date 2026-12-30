@@ -12,7 +12,7 @@ function setup(raw = {}) {
   const user = id => ({ id, username: `user${id}`, send: async p => { if (x.closed) throw new Error('Cannot send messages to this user'); x.out.push([id, p.content, p]); } });
   const sheet = { getRawSettings: () => raw, isAvailable: () => true, setSetting: async (k, v) => { if (!x.saveOk) return { ok: false }; raw[k] = v; return { ok: true }; } };
   const board = { isOn: () => x.on, capped: n => (typeof x.capped === 'function' ? x.capped(n) : x.capped), resetAt: () => TUE + 3 * D, link: () => 'https://discord.com/channels/1/2/3' };
-  x.boot = () => { x.f = r.start({ client: { users: { fetch: async id => user(id) } }, sheet, board, now: () => x.t }); };
+  x.boot = () => { x.f = r.start({ client: { users: { fetch: async id => user(id) } }, sheet, board, onName: () => { x.named = (x.named || 0) + 1; }, now: () => x.t }); };
   x.boot();
   x.press = async (id, customId = r.OPEN_ID) => { const i = { user: user(id), member: customId === r.OPEN_ID ? { displayName: 'Dio | Diodegro' } : null, customId, isButton: () => true, isChatInputCommand: () => false, async deferReply() {}, async editReply(p) { i.reply = p.content; } }; assert.equal(await x.f.handle(i), true); return i.reply; };
   x.say = async (id, content) => { const n = x.out.length; const mine = await x.f.handleDM({ author: { id, username: `user${id}` }, content, createdTimestamp: x.t, channel: { send: async p => { x.out.push([id, p.content, p]); } } }); return mine ? x.out.slice(n).map(o => o[1]).join('\n') : null; };
@@ -41,7 +41,9 @@ function setup(raw = {}) {
   await test('whole talk: button → clock → day and time → DM at the right moment, once a week, only if not capped', async () => {
     const x = setup();
     assert.match(await x.press('1'), /sent you a DM/);
-    assert.match(x.out[0][1], /What time is it for you/);
+    assert.match(x.out[0][1], /What is your RuneScape name/);
+    assert.match(await x.say('1', '14:35'), /not a RuneScape name/);
+    assert.match(await x.say('1', 'Diodegro'), /I look for \*\*Diodegro\*\*[^]*What time is it for you/);
     assert.match(await x.say('1', 'eh?'), /couldn't read that time/);
     assert.match(await x.say('1', '14:35'), /which day/); // UTC+1
     assert.match(await x.say('1', 'thursday'), /couldn't read that/);
@@ -76,7 +78,7 @@ function setup(raw = {}) {
     assert.match(await x.say('1', 'tuesday 14:00'), /Tuesday at 14:00/);
     const n = x.out.length; await x.f.tick(); assert.equal(x.out.length, n);
     await x.say('1', 'now 15:35'); assert.equal(me().o, 120);
-    await x.say('1', 'name Dio Degro'); assert.equal(me().n, 'Dio Degro');
+    assert.match(await x.say('1', 'name Dio Degro'), /I look for:\*\* \*\*Dio Degro/); assert.equal(JSON.parse(x.raw.Cap_Names)[1], 'Dio Degro');
     assert.match(await x.say('1', 'name way too long for runescape'), /not a RuneScape name/);
     assert.equal(await x.say('1', 'thanks!'), null); // just chatting: left alone
     x.saveOk = false; assert.match(await x.say('1', 'friday 10:00'), /could not save/); assert.equal(me().d, 2); x.saveOk = true;
@@ -85,6 +87,34 @@ function setup(raw = {}) {
     assert.equal(await x.say('2', '+20 master'), null);
     x.closed = true; assert.match(await x.press('3'), /can't send you a DM/);
     assert.equal(await x.say('3', '14:35'), null);
+  });
+
+  await test('name only: a DM saves it without a reminder; survives restart, stop keeps it, failure keeps the old one', async () => {
+    const x = setup(), names = () => JSON.parse(x.raw.Cap_Names || '{}');
+    assert.match(await x.say('7', 'name Zezima'), /Saved[^]*Zezima[^]*won't get reminders/);
+    assert.deepEqual([names(), x.raw.Cap_Player_Reminders, x.named], [{ 7: 'Zezima' }, undefined, 1]);
+    assert.equal(await x.say('7', 'thanks!'), null);
+    assert.match(await x.say('8', 'name this is not a name at all'), /not a RuneScape name/); assert.equal(names()[8], undefined);
+    x.boot(); assert.deepEqual([x.f.givenName('7'), x.f.nameOf('7'), x.f.givenName('8')], ['Zezima', 'Zezima', '']);
+    x.saveOk = false; assert.match(await x.say('7', 'name Other'), /could not save/); assert.equal(x.f.givenName('7'), 'Zezima'); x.saveOk = true;
+    assert.match(await x.say('7', 'stop'), /no cap reminder[^]*still use \*\*Zezima/);
+    await x.say('7', 'My RS name is Zez-2'); assert.equal(names()[7], 'Zez-2');
+    // name known: the button goes straight to the clock; the reminder looks for the given name
+    await x.press('7'); assert.match(x.out.at(-1)[1], /I look for \*\*Zez-2[^]*What time/);
+    await x.say('7', '13:35'); await x.say('7', 'thursday 20:00');
+    const asked = []; x.capped = n => { asked.push(n); return false; };
+    x.t = Date.UTC(2027, 0, 7, 20, 1); await x.f.tick(); assert.deepEqual(asked, ['Zez-2']); assert.match(x.out.at(-1)[1], /looked for "Zez-2"/);
+    assert.match(await x.say('7', 'stop'), /is off[^]*still use/); assert.equal(names()[7], 'Zez-2');
+    // names starting with "Stop" work; a plain stop still stops the talk
+    await x.press('9'); await x.say('9', 'Stop Sign'); assert.equal(names()[9], 'Stop Sign');
+    await x.press('10'); assert.match(await x.say('10', 'stop'), /no cap reminder/); assert.equal(names()[10], undefined);
+  });
+
+  await test('an older reminder without a given name keeps working with its saved name', async () => {
+    const x = setup({ Cap_Player_Reminders: JSON.stringify({ 1: { n: 'Dio | Diodegro', o: 0, d: 4, m: 1200, s: TUE } }) });
+    assert.deepEqual([x.f.nameOf('1'), x.f.givenName('1')], ['Dio | Diodegro', '']);
+    x.capped = n => n === 'Dio | Diodegro'; x.t = Date.UTC(2027, 0, 7, 20, 1); await x.f.tick(); assert.equal(x.out.length, 0);
+    assert.match(await x.say('1', 'name Diodegro'), /Every \*\*Thursday/); assert.equal(x.f.nameOf('1'), 'Diodegro');
   });
 
   await test('command is admin-only until opened; the board card has the button; any source counts as capped', () => {

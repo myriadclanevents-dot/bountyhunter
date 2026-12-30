@@ -148,5 +148,40 @@ const T = Date.UTC(2026, 11, 12, 22);
     assert.deepEqual(c.command.options.map(o => o.name), ['list', 'draw', 'add', 'remove']);
   });
 
+  await test('screenshots: listed under the given RuneScape name, both names shown; a drawn week keeps its names', async () => {
+    const realFetch = global.fetch; global.fetch = async () => { throw new Error('offline'); };
+    const { SnowflakeUtil } = require('discord.js');
+    const now = Date.now(), start = c.resetBefore(now), W = 7 * DAY, posts = new Map();
+    const shot = (uid, t) => { const id = SnowflakeUtil.generate({ timestamp: t }).toString(); posts.set(id, { id, author: { id: uid }, createdTimestamp: t, attachments: new Map([['1', { contentType: 'image/png' }]]), embeds: [],
+      reactions: { cache: new Map([['x', { emoji: { name: '👍' }, users: { fetch: async () => new Map([['adm', { id: 'adm' }]]) } }]]) } }); };
+    const own = new Map(); let n = 0;
+    const mk = (id, p) => ({ id, pinned: true, last: p, async edit(q) { this.last = q; } });
+    own.set('old', mk('old', null));
+    const nicks = { 1: 'Bob', 2: 'Dio | Diodegro', 3: 'Carl', 4: 'Second acc' };
+    const channel = { guild: { members: { fetch: async id => ({ displayName: nicks[id] }) } }, async send(p) { const m = mk(`own${++n}`, p); own.set(m.id, m); return m; },
+      messages: { fetch: async q => (typeof q === 'string' ? own.get(q) : new Map([...posts].filter(([id]) => BigInt(id) > BigInt(q.after)))) } };
+    for (const u of ['1', '2', '3', '4']) shot(u, start + 1);
+    shot('1', start - DAY);
+    const raw = { Cap_Log_Channel_ID: '12345', Cap_Last_Week: JSON.stringify({ v: 2, start: start - W, end: start, names: ['Bob'], messageId: 'old', winners: ['Bob'], channelId: '12345' }) };
+    const given = {};
+    const f = c.start({ client: { on() {}, channels: { fetch: async () => channel } }, isAdmin: async () => true, rsName: id => given[id] || '',
+      sheet: { getRawSettings: () => raw, isAvailable: () => true, setSetting: async (k, v) => { raw[k] = v; return { ok: true }; }, saveCapWeek: async () => ({ ok: true }) } });
+    const live = () => own.get(f.weeks().state.messageId).last.embeds[0].description;
+    assert.equal(await f.run(), ''); assert.deepEqual(c.sorted(f.weeks().state.names), ['Bob', 'Carl', 'Dio | Diodegro', 'Second acc']);
+    Object.assign(given, { 1: 'Zezima', 2: 'Diodegro', 4: 'zezima' });
+    assert.equal(await f.run(), ''); assert.deepEqual(c.sorted(f.weeks().state.names), ['Carl', 'Diodegro', 'Zezima']); // the same name twice = one entry
+    assert.match(live(), /Zezima \(server name: Bob\)/); assert.doesNotMatch(live(), /Diodegro \(server/);
+    if (now - start < 3 * DAY) assert.deepEqual(f.weeks().lastWeek.names, ['Bob']);
+    // the same for a week that is always re-read: the channel setting changed since
+    raw.Cap_Last_Week = JSON.stringify({ v: 2, start: start - W, end: start, names: ['Bob'], messageId: 'old', winners: ['Bob'], channelId: '99999' });
+    const again = w => { raw.Cap_Last_Week = JSON.stringify({ ...JSON.parse(raw.Cap_Last_Week), winners: w, names: ['Bob'], channelId: '99999' });
+      return c.start({ client: { on() {}, channels: { fetch: async () => channel } }, isAdmin: async () => true, rsName: id => given[id] || '',
+        sheet: { getRawSettings: () => raw, isAvailable: () => true, setSetting: async (k, v) => { raw[k] = v; return { ok: true }; }, saveCapWeek: async () => ({ ok: true }) } }); };
+    let g = again(['Bob']); await g.run(); assert.deepEqual(g.weeks().lastWeek.names, ['Bob']);    // drawn: name stays, so Bob can't win twice
+    g = again([]); await g.run(); assert.deepEqual(g.weeks().lastWeek.names, ['Zezima']);          // not drawn yet: corrected
+    global.fetch = realFetch;
+  });
+
   console.log(`✅ caps: ${passed} tests passed`);
+  process.exit(0); // start() keeps timers running
 })().catch(() => process.exit(1));

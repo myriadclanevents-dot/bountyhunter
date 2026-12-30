@@ -1323,7 +1323,7 @@ async function handleComponent(i) {
       const name = i.member?.displayName || i.user.username;
       const own = capsBoard?.streakOf({ id: i.user.id, names: [name, capsReminders?.nameOf(i.user.id)].filter(Boolean) });
       if (!own) return i.update(done('Cap streaks are switched off right now. Nothing was spent.'));
-      if (own.streak < 2) return i.update(done(`You need a cap streak of at least **2 weeks** first. I looked for **${escapeMarkdown(name)}** (your server name) on the cap list. Is your RuneScape name different? Ask an admin to change your server name. Nothing was spent.`));
+      if (own.streak < 2) return i.update(done(`You need a cap streak of at least **2 weeks** first. I looked for **${escapeMarkdown(capsReminders?.nameOf(i.user.id) || name)}** on the cap list. Is your RuneScape name different? Send me a DM: \`name\` and your RuneScape name. Nothing was spent.`));
       note = `❄️ This protects your cap streak of **${own.streak} weeks** (${escapeMarkdown(own.name)}). It is used by itself the first week you don't cap: your streak then stays the same instead of being lost.` +
         (own.freezes ? `\nYou already have **${own.freezes}** unused.` : '');
     }
@@ -1640,10 +1640,10 @@ client.once(Events.ClientReady, async () => {
   wb.refreshBoard();
   console.log(`🎯 Goal whiteboard: ${!wb.enabled() ? 'OFF (Settings: Whiteboard_Enabled is not TRUE)' : sheet.goalsReady() ? `${sheet.getGoals().filter(g => g.status === 'active').length} active goals` : 'OFF (the sheet runs an Apps Script without the Goals tab)'}.`);
   setInterval(tick, 60 * 1000);
-  capsFeature = require('./caps').start({ client, sheet, isAdmin, board: week => capsBoard?.listFor(week), edit: o => capsBoard.editList(o) });
+  capsFeature = require('./caps').start({ client, sheet, isAdmin, rsName: id => capsReminders?.givenName(id) || '', board: week => capsBoard?.listFor(week), edit: o => capsBoard.editList(o) });
   const capsAuto = require('./caps-auto').start({ client, sheet, manual: () => capsFeature.weeks() }); // comparison log + the lists for the board
   capsBoard = capsStatus.start({ client, sheet, weeks: capsAuto.weeks, raffle: () => capsFeature.weeks().lastWeek, freezes: streakFreezes });
-  capsReminders = capsRemind.start({ client, sheet, board: capsBoard.forReminders });
+  capsReminders = capsRemind.start({ client, sheet, board: capsBoard.forReminders, onName: () => capsFeature.run() });
   tick();
   setInterval(() => ensureCommands({ quiet: true }), 5 * 60 * 1000);
   setInterval(async () => { if (await sheet.refreshConfig()) { await ensureGuide(); await ensureRoleReaction(); await refreshBoards(); wb.refreshBoard(); } }, 5 * 60 * 1000);
