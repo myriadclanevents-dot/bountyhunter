@@ -125,15 +125,16 @@ function paginate(names) {
   return { pages, more: Math.max(0, names.length - at) };
 }
 
-/** card: { title, sub, note (small, under sub), facts: [text], names, done } → [PNG buffer, …]. done = finished week (dusk). */
-function listCards({ title, sub, note = '', facts, names, done }) {
+/** card: { title, sub, note (small, under sub), foot (small, below the last names), facts: [text], names, done } → [PNG buffer, …]. done = finished week (dusk). */
+function listCards({ title, sub, note = '', foot = '', facts, names, done }) {
   const { pages } = paginate(names);
   const ruler = createCanvas(1, 1).getContext('2d');
   return pages.map((page, i) => {
     const placed = flow(ruler, page);
     const lines = placed.length ? placed[placed.length - 1].line + 1 : 1;
     const factsTop = BAND + 40, top = i ? PAD : factsTop + facts.length * 36 + 4;
-    const c = createCanvas(W, top + lines * ROW - (ROW - PILL) + PAD), g = c.getContext('2d');
+    const end = top + lines * ROW - (ROW - PILL), last = foot && i === pages.length - 1;
+    const c = createCanvas(W, end + PAD + (last ? 28 : 0)), g = c.getContext('2d');
     g.fillStyle = C.bg; g.fillRect(0, 0, W, c.height);
     if (!i) {
       skyline(g, BAND, done ? DUSK : DAWN);
@@ -144,6 +145,7 @@ function listCards({ title, sub, note = '', facts, names, done }) {
     }
     if (placed.length) pills(g, placed, top);
     else fit(g, 'Nobody yet. Be the first!', PAD, top + PILL / 2, W - 2 * PAD, { size: 27 });
+    if (last) fit(g, foot, PAD, end + 36, W - 2 * PAD, { size: 20, weight: 400, color: C.soft });
     return c.toBuffer('image/png');
   });
 }

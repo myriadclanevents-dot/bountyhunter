@@ -186,12 +186,15 @@ function weekView(week, entriesId, { winners = [], before = {}, risk = [], froze
   if (legend) text.push(`-# ${legend}`);
   return {
     color: week.final ? DUSK : DAWN,
-    card: { title: week.final ? `${names.length} capped` : `${names.length} capped so far`, sub: `${week.final ? 'Last week' : 'This week'}, ${day(week.span.from)} - ${day(week.span.to)}`, facts, names,
-      note: record ? `Record: ${record.n} in one week${Math.abs(record.from - week.span.from) < DAY ? ' (this one!)' : ''}` : '', done: week.final },
+    card: { title: week.final ? `${names.length} capped*` : `${names.length} capped so far*`, sub: `${week.final ? 'Last week' : 'This week'}, ${day(week.span.from)} - ${day(week.span.to)}`, facts, names,
+      note: record ? `Record: ${record.n} in one week${Math.abs(record.from - week.span.from) < DAY ? ' (this one!)' : ''}` : '', foot: COUNT_NOTE, done: week.final },
     text: text.join('\n'),
     button: week.final ? '' : entriesId, remind: !week.final
   };
 }
+
+/** The in-game total counts everyone, so it can be higher than ours: the * in the title points here. */
+const COUNT_NOTE = '* Caps tracked automatically or submitted by screenshot. The in-game total can be higher.';
 
 /**
  * The saved message ids, handed out again so the channel reads last week → needs → this week.
@@ -234,8 +237,8 @@ function viewPayload(view, guildId = '', draw = cards) {
   } catch (err) {
     console.warn(`⚠️ Citadel board: drawing the card failed, using text: ${err.message}`);
     files = [];
-    const stats = card.names ? `\n${[card.sub, ...card.facts, card.note].filter(Boolean).join('\n')}\n\n${listText(card.names, 2000)}` : '';
-    box.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${card.title}${stats}`));
+    const stats = card.names ? `\n${[card.sub, ...card.facts, card.note].filter(Boolean).join('\n')}\n\n${listText(card.names, 2000)}${card.foot ? `\n-# ${card.foot.replace('*', '\\*')}` : ''}` : '';
+    box.addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${card.title.replace('*', '\\*')}${stats}`));
   }
   if (view.text) box.addTextDisplayComponents(new TextDisplayBuilder().setContent(view.text));
   const buttons = [];

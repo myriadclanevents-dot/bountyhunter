@@ -209,6 +209,7 @@ const interaction = (extra = {}) => ({ user: { id: '55555', tag: 'x' }, member: 
       if (more) assert.match(view.text, new RegExp(`${more} more`));
       const text = textOf(p);
       assert.match(text, /channels\/12345\/99999/);
+      assert.match(view.card.title, /capped( so far)?\*$/); assert.match(view.card.foot, /^\* .*automatically or submitted by screenshot/);
       const broken = c.viewPayload(view, '12345', { listCards() { throw new Error('no canvas'); } });
       assert.equal(broken.files.length, 0);
       if (n) assert.match(textOf(broken), /Player 0/);
