@@ -19,7 +19,7 @@ const C = { bg: '#0f2529', pill: '#1b3c42', text: '#f2f7f5', soft: '#a9c4c1', in
 const DAWN = { sky: '#17726c', sun: '#ffb84d', far: '#115a57', near: '#0c4344' };
 const DUSK = { sky: '#2f4d6b', sun: '#f08a6b', far: '#263f59', near: '#1c3047' };
 
-/** Text that shrinks a little, then is cut with …, to stay within `max` px. */
+/** Text that shrinks a little, then is cut with …, to stay within `max` px. Returns where the text ends. */
 function fit(g, text, x, y, max, { size, weight = 600, color = C.text, min = Math.round(size * 0.75), family = SANS }) {
   const width = s => g.measureText(s).width;
   let px = size, s = String(text);
@@ -32,6 +32,7 @@ function fit(g, text, x, y, max, { size, weight = 600, color = C.text, min = Mat
   }
   g.fillStyle = color; g.textAlign = 'left'; g.textBaseline = 'middle';
   g.fillText(s, x, y);
+  return x + width(s);
 }
 
 function flame(g, x, y, h, color) {
@@ -138,7 +139,9 @@ function listCards({ title, sub, note = '', foot = '', facts, names, done }) {
     g.fillStyle = C.bg; g.fillRect(0, 0, W, c.height);
     if (!i) {
       skyline(g, BAND, done ? DUSK : DAWN);
-      fit(g, title, PAD, 92, 560, { size: 68, weight: 700, min: 40 });
+      const star = title.endsWith('*'); // drawn small and raised, like a footnote mark
+      const titleEnd = fit(g, star ? title.slice(0, -1) : title, PAD, 92, 540, { size: 68, weight: 700, min: 40 });
+      if (star) fit(g, '*', titleEnd + 4, 80, 40, { size: 34, weight: 400, color: '#d5e8e4' });
       fit(g, sub, PAD, 152, 470, { size: 27, weight: 400 });
       if (note) fit(g, note, PAD, 206, 400, { size: 20, weight: 400, color: '#d5e8e4' });
       facts.forEach((f, k) => fit(g, f, PAD, factsTop + k * 36, W - 2 * PAD, { size: 25, weight: 400, color: C.soft }));
